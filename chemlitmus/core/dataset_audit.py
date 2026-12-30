@@ -11,6 +11,7 @@ The audit runs offline. It never contacts an external service.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from functools import partial
 from statistics import median
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -384,6 +385,11 @@ def annotate_record(rec: Record, policy: ChemicalPolicy, split: Optional[str] = 
     return ann
 
 
+def _annotate_item(item: Tuple[Record, Optional[str]], policy: ChemicalPolicy) -> RecordAnnotation:
+    """:func:`annotate_record` for one ``(record, split)`` pair; module-level so worker processes can run it."""
+    return annotate_record(item[0], policy, split=item[1])
+
+
 # ------------------------------------------------------------------------------------ dataset level
 
 def _group(anns: List[RecordAnnotation], level: str, policy: ChemicalPolicy) -> List[IdentityGroupOut]:
@@ -439,17 +445,27 @@ def audit_dataset(
     roles: Optional[Dict[str, str]] = None,
     ambiguous: str = "error",
     progress_callback=None,
+    jobs: int = 1,
 ) -> DatasetAudit:
-    """Audit a dataset file (or an already-read :class:`RecordSet`) under a chemical policy."""
+    """Audit a dataset file (or an already-read :class:`RecordSet`) under a chemical policy.
+
+    ``jobs`` processes annotate the records (``0`` = every core); the result does not depend on it.
+    Files under :data:`~chemlitmus.utils.parallel.MIN_PARALLEL_ITEMS` records use one core.
+    """
+    from chemlitmus.utils.parallel import parallel_map
+
     pol = resolve_policy(policy)
     rs = source if isinstance(source, RecordSet) else read_records(source, structure_column=structure_column, id_column=id_column, roles=roles, ambiguous=ambiguous)
     split_col = rs.roles.get("split")
-    anns: List[RecordAnnotation] = []
-    for n, rec in enumerate(rs.records, 1):
+    work = []
+    for rec in rs.records:
         split = (str(rec.fields.get(split_col)).strip() or None) if split_col and rec.fields.get(split_col) not in (None, "") else None
-        anns.append(annotate_record(rec, pol, split=split))
-        if progress_callback:
-            progress_callback(n, len(rs.records))
+        work.append((rec, split))
+    total = len(work)
+    anns: List[RecordAnnotation] = parallel_map(
+        partial(_annotate_item, policy=pol), work, jobs=jobs,
+        on_result=(lambda n: progress_callback(n, total)) if progress_callback else None,
+    )
     if split_col:
         for a in anns:
             if a.status == "ok" and a.split is None:

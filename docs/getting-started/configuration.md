@@ -45,7 +45,7 @@ These affect `resolve`, `lookup`, `batch`, `download` (without `--gen all`) and 
 | `chemspider_api_key` | `CHEMLITMUS_CHEMSPIDER_API_KEY` | none | your RSC API key; enables the ChemSpider provider |
 | `opsin_base_url` | `CHEMLITMUS_OPSIN_BASE_URL` | `https://www.ebi.ac.uk/opsin/ws` | OPSIN endpoint |
 | `rate_limit_delay` | `CHEMLITMUS_RATE_LIMIT_DELAY` | `0.5` | minimum seconds between requests (PubChem asks for ≤5/s) |
-| `max_workers` | `CHEMLITMUS_MAX_WORKERS` | CPU count | threads for batch downloads |
+| `max_workers` | `CHEMLITMUS_MAX_WORKERS` | CPU count | threads for `lookup_file()` in the Python API (the `--jobs` options set CPU cores per command) |
 | `batch_size` | `CHEMLITMUS_BATCH_SIZE` | `50` | records per batch |
 | `enable_cache` | `CHEMLITMUS_ENABLE_CACHE` | `true` | read/write the SQLite cache (PubChem results and every `resolve` provider record) |
 
