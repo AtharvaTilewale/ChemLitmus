@@ -11,10 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Name clean-up** — `lookup`, `batch` and `download` retry a name PubChem does not know with Greek letters spelled out, `3_4-` read as `3,4-`, missing spaces restored (`Coniferylalcohol`) and `A (or B)` split into its two names. Two names for different compounds are reported as ambiguous. Rewrites that could change the compound (`phenylacetate` → `phenyl acetate`) are never tried.
 - **OPSIN fallback** — systematic names are parsed with the EMBL-EBI OPSIN service and matched to PubChem by InChIKey. Only clean parses are accepted. Turn it off with `CHEMLITMUS_ENABLE_OPSIN=false`.
+- **COCONUT, LOTUS and ChemSpider** as `resolve` / `concordance` sources (opt-in: `-s coconut,lotus,chemspider`). LOTUS records list the source organisms and references. Names must match exactly in COCONUT and LOTUS. ChemSpider needs your own RSC key in `CHEMLITMUS_CHEMSPIDER_API_KEY`; `-s all` leaves it out without one.
+- **`lookup --file`** — look up every entry of a file, shown as a table and saved with `--output` as `.csv`, `.xlsx`, `.json` or `.smi`. `batch` gains `--format smi`.
 - `lookup_detailed()` and `LookupResult`; `PubChemCompound` gains `matched_name` and `match_method`, which also appear in `batch` output.
 
 ### Changed
 
+- `batch` looks compounds up in parallel, within PubChem's request limit, and rejects an unknown `--format` before any request.
 - Failure messages and report logs state the actual reason (not found, ambiguous, timeout, no connection, HTTP status) and list similar PubChem names, instead of always saying "Could not resolve PubChem CID".
 
 ## [1.0.0] - 2026-10-09

@@ -152,7 +152,7 @@ def fake_http(monkeypatch):
 # ----------------------------------------------------------------------------- unit: schema and helpers
 
 def test_registry_and_constants():
-    assert set(PROVIDERS) == {"pubchem", "chembl", "chebi", "kegg"}
+    assert set(PROVIDERS) == {"pubchem", "chembl", "chebi", "kegg", "coconut", "lotus", "chemspider"}
     assert DEFAULT_SOURCES == ["pubchem", "chembl", "chebi"]
     assert QUERY_TYPES == ["auto", "name", "smiles", "inchikey", "id"]
     assert isinstance(get_provider("chembl"), ChEMBLProvider)
@@ -232,7 +232,7 @@ def test_kegg_record(fake_http):
 # ----------------------------------------------------------------------------- resolve()
 
 def test_resolve_all_sources_agree(fake_http):
-    res = resolve("aspirin", sources=["all"])
+    res = resolve("aspirin", sources=["pubchem", "chembl", "chebi", "kegg"])
     assert isinstance(res, ResolveResult) and res.found
     assert {r.source for r in res.records} == {"pubchem", "chembl", "chebi", "kegg"}
     assert res.agreement == "agree" and res.consensus_inchikey == IK

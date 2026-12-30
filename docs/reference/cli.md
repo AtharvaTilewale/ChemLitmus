@@ -366,11 +366,11 @@ Randomised, non-canonical SMILES of the same molecule (default 5) for machine-le
 chemlitmus resolve QUERY | --file PATH [--sources LIST] [--type T] [--no-unichem] [--timeout S] [--output PATH] [--json PATH]
 ```
 
-Query several databases at once and reconcile the answers. `QUERY` is a name, SMILES, InChIKey or native identifier (CID, `CHEMBL…`, `CHEBI:…`, `C…`).
+Query several databases at once and reconcile the answers. `QUERY` is a name, SMILES, InChIKey or native identifier (CID, `CHEMBL…`, `CHEBI:…`, `C…`, `CNP…`, `LTS…`, `CSID:…`).
 
 | Option | Values |
 |---|---|
-| `--sources`, `-s` | comma-separated subset of `pubchem`, `chembl`, `chebi`, `kegg`, or `all` (default `pubchem,chembl,chebi`) |
+| `--sources`, `-s` | comma-separated subset of `pubchem`, `chembl`, `chebi`, `kegg`, `coconut`, `lotus`, `chemspider` ([needs an API key](../guides/databases.md#chemspider-needs-your-api-key)), or `all` (default `pubchem,chembl,chebi`) |
 | `--type`, `-t` | `auto` (default), `name`, `smiles`, `inchikey`, `id` |
 | `--no-unichem` | skip the UniChem cross-reference lookup |
 | `--timeout` | seconds for the whole fan-out per query (default 40) |
@@ -390,18 +390,20 @@ Resolve every query in the file and tabulate cross-database agreement: counts of
 ### `lookup`
 
 ```
-chemlitmus lookup QUERY [--type T] [--no-cache]
+chemlitmus lookup QUERY | --file PATH [--type T] [--output PATH] [--keep-duplicates] [--no-cache]
 ```
+
+`--file`/`-f` looks up every entry of a CSV, TSV, TXT, XLSX, SMI or SDF file and prints one row per query. `--output`/`-o` saves the results by extension — `.csv`, `.xlsx`, `.json`, or `.smi` (`SMILES<tab>query`, found compounds only) — next to a `<output>_report.log` that says how each query was matched or why it failed. Exit 1 when nothing is found.
 
 `--type`/`-t`: `auto` (default), `cid`, `smiles`, `name`, `inchikey`. Unknown values are rejected before any network call. PubChem only; see [Look compounds up across databases](../guides/databases.md#pubchem-only-lookup-and-download).
 
 ### `batch`
 
 ```
-chemlitmus batch INPUT_FILE [--output PATH] [--format csv|xlsx|json] [--keep-duplicates]
+chemlitmus batch INPUT_FILE [--output PATH] [--format csv|xlsx|json|smi] [--keep-duplicates]
 ```
 
-Multithreaded, rate-limited batch lookup with a `<output>_report.log`.
+`lookup --file` that always writes a results file (default `<input>_results.<format>`), with a `<output>_report.log`.
 
 ---
 

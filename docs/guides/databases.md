@@ -1,7 +1,7 @@
 # Look compounds up across databases
 
-ChemLitmus talks to four public compound databases — **PubChem**, **ChEMBL**, **ChEBI** and
-**KEGG** — through one interface, and uses **UniChem** to collect identifiers from more than
+ChemLitmus talks to seven compound databases — **PubChem**, **ChEMBL**, **ChEBI**, **KEGG**,
+**COCONUT**, **LOTUS** and **ChemSpider** — through one interface, and uses **UniChem** to collect identifiers from more than
 thirty others. You can query any one of them directly, or ask all of them at once and let
 ChemLitmus reconcile the answers.
 
@@ -31,19 +31,46 @@ extras (ChEMBL's clinical phase and ATC codes, ChEBI's definition and curation s
 pathways and enzymes, PubChem's IUPAC name).
 
 The query can be a **name**, a **SMILES**, an **InChIKey**, or a **native identifier** — a PubChem
-CID, `CHEMBL25`, `CHEBI:15365` or `C01405`. By default the type is detected; force it with
+CID, `CHEMBL25`, `CHEBI:15365`, `C01405`, `CNP0228556.0`, `LTS0075508` or `CSID:2424`. By default the type is detected; force it with
 `--type name|smiles|inchikey|id`.
 
 ### Choosing sources
 
 ```bash
 chemlitmus resolve caffeine -s chembl,chebi          # just these two
-chemlitmus resolve caffeine -s all                   # PubChem, ChEMBL, ChEBI and KEGG
+chemlitmus resolve caffeine -s all                   # every database (ChemSpider only with a key)
+chemlitmus resolve caffeine -s pubchem,coconut,lotus # add the natural-product databases
 chemlitmus resolve C07481 -s kegg                    # a single database
 ```
 
 The default set is `pubchem,chembl,chebi`. KEGG is opt-in because its terms of use restrict
 automated access to academic, non-commercial work (see [Data and licensing](../project/data-and-licensing.md)).
+
+### Natural products: COCONUT and LOTUS
+
+[COCONUT](https://coconut.naturalproducts.net) collects natural-product structures from many
+collections; [LOTUS](https://lotus.naturalproducts.net) links each structure to the **organisms** it
+was found in and the **papers** reporting it (`organisms`, `references` and NPClassifier classes in
+`extra`). Neither needs a key. They are opt-in because they hold natural products only, so other
+compounds are reported as not found.
+
+Their text searches also return derivatives, so a name counts only when the record carries exactly
+that name. `resolve` still finds the compound by structure when another source knows the name.
+COCONUT's search returns SMILES only; its InChIKey, formula and masses are computed with RDKit.
+
+### ChemSpider needs your API key
+
+Request a key at [developer.rsc.org](https://developer.rsc.org) and set it before use:
+
+```bash
+export CHEMLITMUS_CHEMSPIDER_API_KEY=your-key
+chemlitmus resolve caffeine -s pubchem,chemspider
+```
+
+Each new lookup uses at least four calls of the key's quota; found compounds are cached. Without a key
+`-s all` leaves ChemSpider out, and `-s chemspider` reports what is missing. When several compounds
+share a name, the one called exactly that is preferred, then the most referenced; `name_matches` in
+`extra` says how many there were.
 
 ### Why the agreement line matters
 
@@ -164,8 +191,10 @@ as SDF/MOL. See the [CLI reference](../reference/cli.md#lookup) for the options.
 
 ```bash
 chemlitmus lookup aspirin
-chemlitmus lookup 2244 --type cid --json
-chemlitmus download CCO --format sdf --gen 3d -o ethanol.sdf
+chemlitmus lookup 2244 --type cid
+chemlitmus lookup --file names.xlsx                      # every entry of a file, as a table
+chemlitmus lookup --file names.xlsx --output names.smi   # or .csv, .xlsx, .json
+chemlitmus download CCO --format sdf --output-dir structures
 ```
 
 ### When PubChem does not know the name

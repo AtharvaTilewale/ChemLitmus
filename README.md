@@ -127,7 +127,7 @@ $ chemlitmus resolve "levothyroxine" --sources pubchem,chembl,chebi,kegg
 | **SMARTS catalogue QC** | Defect audit of alert sets; static containment *proofs* with checkable witnesses (no reference library needed); behavioural diff between two catalogue versions, or a file against RDKit's built-in PAINS / Brenk / NIH. | `smartsaudit` `smartsproof` `smartsdiff` |
 | **Screening and search** | Lipinski / Veber / Ghose / Egan / Ro3, PAINS and QED with the molecule preparation declared and recorded; substructure, similarity, fingerprints, scaffolds, R-group decomposition. | `filter` `substructure` `similar` `fingerprint` `scaffold` `rgroup` |
 | **Structures and 3D** | 2D / 3D generation (ETKDG + MMFF94), conformer ensembles, reaction SMILES, atom mapping, SMILES augmentation. | `download --gen all` `conformers` `reaction` `atommap` `augment` |
-| **Databases** | One query across PubChem, ChEMBL, ChEBI and KEGG with UniChem cross-references and a merged record; name → structure concordance statistics for a whole list; cached lookups and batch retrieval. | `resolve` `concordance` `lookup` `batch` `download` |
+| **Databases** | One query across PubChem, ChEMBL, ChEBI, KEGG, COCONUT, LOTUS and ChemSpider (with your API key), with UniChem cross-references and a merged record; name → structure concordance statistics for a whole list; cached lookups and batch retrieval. | `resolve` `concordance` `lookup` `batch` `download` |
 
 ## Typical workflows
 
@@ -189,7 +189,7 @@ Guide: [Audit a structural-alert set](docs/guides/audit-alert-sets.md)
 <summary><b>Look compounds up across databases</b></summary>
 
 ```bash
-chemlitmus resolve "aspirin"                                  # PubChem + ChEMBL + ChEBI + KEGG, reconciled
+chemlitmus resolve "aspirin"                                  # PubChem + ChEMBL + ChEBI, reconciled
 chemlitmus resolve CHEMBL25 --json aspirin.json
 chemlitmus concordance --file examples/names.txt -o concordance.csv   # how often do sources agree on a structure?
 chemlitmus lookup 2244 --type cid

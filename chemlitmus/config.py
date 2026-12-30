@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 import platformdirs
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings
 
 
@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     pubchem_timeout: int = Field(default=10, description="HTTP timeout in seconds")
     pubchem_retries: int = Field(default=3, description="Number of retry attempts")
     enable_opsin: bool = Field(default=True, description="Send names PubChem does not know to the OPSIN web service")
+    chemspider_api_key: SecretStr | None = Field(default=None, description="RSC API key for the ChemSpider provider")
     opsin_base_url: str = "https://www.ebi.ac.uk/opsin/ws"
 
     # Performance

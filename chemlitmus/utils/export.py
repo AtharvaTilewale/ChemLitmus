@@ -15,7 +15,7 @@ def export_results(results: List[PubChemCompound], output_path: Path, fmt: str) 
     Args:
         results: List of compound objects.
         output_path: Destination file path.
-        fmt: Format ('csv', 'xlsx', 'json').
+        fmt: Format ('csv', 'xlsx', 'json', or 'smi' for ``SMILES<tab>query`` lines of the compounds found).
     """
     if not results:
         logger.warning("No results to export.")
@@ -33,8 +33,12 @@ def export_results(results: List[PubChemCompound], output_path: Path, fmt: str) 
             df.to_excel(output_path, index=False)
         elif fmt == "json":
             df.to_json(output_path, orient="records", indent=4)
+        elif fmt == "smi":
+            lines = [f"{r.isomeric_smiles or r.canonical_smiles}\t{r.input_query}\n"
+                     for r in results if r.isomeric_smiles or r.canonical_smiles]
+            Path(output_path).write_text("".join(lines), encoding="utf-8")
         else:
-            raise ValueError(f"Unsupported export format: {fmt}. Use csv, xlsx, or json.")
+            raise ValueError(f"Unsupported export format: {fmt}. Use csv, xlsx, json, or smi.")
             
         logger.info(f"Successfully exported {len(results)} records to {output_path}")
         

@@ -42,7 +42,7 @@ def test_app_lookup_missing_argument():
     result = runner.invoke(app, ["lookup"])
     assert result.exit_code != 0
     clean_out = _clean(result.output)
-    assert "Missing argument" in clean_out
+    assert "Provide either a query or --file" in clean_out
 
 
 @pytest.mark.integration
