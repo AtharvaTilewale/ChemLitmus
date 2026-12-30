@@ -91,7 +91,7 @@ chemlitmus download --file examples/library.smi --gen all --3d --format pdb --ou
 chemlitmus conformers "CC(=O)Oc1ccccc1C(=O)O" --num 50 --output aspirin_confs.sdf
 ```
 
-`--gen all` never contacts PubChem — a valid SMILES is embedded directly. Formats: `sdf`, `mol`, `pdb`. For PubChem-sourced structures (including PNG depictions), omit `--gen` or use `--gen missing` to fall back to local generation only when PubChem has no record; see [Database lookups](databases.md#pubchem-only-lookup-and-download).
+`--gen all` never contacts PubChem — a valid SMILES is embedded directly. Formats: `sdf`, `mol`, `pdb`. For PubChem-sourced structures (including PNG depictions), omit `--gen` or use `--gen missing` to fall back to local generation only when PubChem has no record, or `--sources` to ask other databases for names PubChem does not know; see [Database lookups](databases.md#structures-from-other-databases).
 
 ## Reactions, atom maps, augmentation
 

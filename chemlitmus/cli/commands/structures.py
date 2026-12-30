@@ -1,7 +1,11 @@
 """Structure retrieval and generation commands."""
 
+import concurrent.futures as cf
+from collections import Counter
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 import re
 import hashlib
 import typer
@@ -27,13 +31,6 @@ def _sanitize_name_for_filename(name: str) -> str:
         short_hash = hashlib.md5(str(name).encode("utf-8")).hexdigest()[:8]
         clean = clean[:30] + "_" + short_hash
     return clean
-
-def _failure_text(result) -> str:
-    """Why a lookup gave no CID, with the way forward when a structure is known anyway."""
-    text = result.failure
-    if result.compound is not None:
-        text += ". Use --gen missing to generate it locally"
-    return text
 
 def _match_note(compound) -> str:
     """How a query was matched, when not as written: " (matched as 'X': cleaned spelling)"."""
@@ -71,6 +68,138 @@ def _resolve_smiles_for_query(query_str: str, offline: bool = False) -> tuple[Op
 
     return None, None, None
 
+_GEN_FORMATS = ("sdf", "mol", "pdb")
+
+
+@dataclass
+class _Fetched:
+    """What happened to one query: ``status`` is downloaded, generated, skipped or failed."""
+
+    status: str
+    detail: str
+    path: Optional[Path] = None
+    note: str = ""
+
+    def log_line(self, query: str) -> str:
+        tag = {"downloaded": "[DOWNLOADED]", "generated": "[GENERATED] ", "skipped": "[SKIPPED]   "}.get(self.status, "[FAILED]    ")
+        return f"{tag} Query: '{query}' -> {self.detail}{self.note}"
+
+
+def _generate(smiles: str, stem: str, title: str, *, fmt: str, dimension: str, output_dir: Path, force: bool, note: str = "") -> _Fetched:
+    out_path = output_dir / f"{stem}_{dimension}.{fmt}"
+    status = generate_structure(smiles, out_path, format=fmt, dimension=dimension, force=force, title=title)
+    if status == "Generated":
+        return _Fetched("generated", f"Generated locally to {out_path.name}", out_path, note)
+    if "Skipped" in status:
+        return _Fetched("skipped", f"{status} ({out_path.name})", out_path, note)
+    return _Fetched("failed", status)
+
+
+def _parse_sources(sources: Optional[str]) -> List[str]:
+    """Databases to fall back on, PubChem excluded (it is always asked first)."""
+    from chemlitmus.providers import PROVIDERS, expand_sources
+
+    if not sources:
+        return []
+    keys = [s.strip().lower() for s in sources.split(",") if s.strip()]
+    bad = [k for k in keys if k != "all" and k not in PROVIDERS]
+    if bad:
+        raise ValueError(f"Unknown source(s) {bad}. Available: {sorted(PROVIDERS)} or 'all'")
+    if "all" not in keys:
+        for k in keys:
+            reason = PROVIDERS[k].unavailable_reason()
+            if reason:
+                raise ValueError(reason)
+    return [k for k in expand_sources(keys) if k != "pubchem"]
+
+
+def _from_databases(query: str, inchikey: Optional[str], sources: List[str]):
+    """``(record, note)`` with a structure for ``query`` from other databases, or ``(None, why not)``.
+
+    A record found by name is used only if its name is the query, or if at least two databases
+    return that structure: a loose text match can name a derivative. A record found by InChIKey
+    (when OPSIN parsed the name) or by the database's own identifier is used as it is.
+    """
+    from chemlitmus.providers import get_provider, resolve
+    from chemlitmus.providers.base import same_name
+
+    try:
+        res = resolve(inchikey or query, sources=sources, query_type="inchikey" if inchikey else "auto", unichem=False, timeout=30.0)
+    except Exception as exc:  # a provider bug must not stop a batch
+        return None, f"other databases failed ({type(exc).__name__}: {exc})"
+    recs = [r for r in res.records if r.smiles]
+    if not recs:
+        errors = [f"{o.source}: {o.error}" for o in res.outcomes if o.status == "error"]
+        why = "not found in " + ", ".join(res.sources_requested)
+        return None, why + (f" ({'; '.join(errors)})" if errors else "")
+    shared = sum(1 for r in recs if r.inchikey and r.inchikey == res.consensus_inchikey)
+    trusted = [r for r in recs if inchikey or get_provider(r.source).looks_like_id(query) or same_name(query, r.name, *r.synonyms)
+               or (shared >= 2 and r.inchikey == res.consensus_inchikey)]
+    if not trusted:
+        seen = "; ".join(f"{r.source} {r.source_id} '{r.name}'" for r in recs)
+        return None, f"other databases only matched other names ({seen}), not used"
+    pick = next((r for r in trusted if r.inchikey == res.consensus_inchikey), trusted[0])
+    note = f" (structure from {pick.source} {pick.source_id})"
+    if res.agreement == "disagree":
+        note += f"; databases disagree ({res.disagreement or 'different structures'}), used the consensus"
+    return pick, note
+
+
+def _fetch_one(query: str, *, gen: Optional[str], fmt: str, dimension: str, output_dir: Path, force: bool, sources: List[str]) -> _Fetched:
+    """Download, or build, the structure for one query."""
+    opts = dict(fmt=fmt, dimension=dimension, output_dir=output_dir, force=force)
+    if gen == "all":
+        smi, cid_val, title = _resolve_smiles_for_query(query, offline=True)
+        if not smi:
+            return _Fetched("failed", "Not a valid SMILES; --gen all works offline, so names and CIDs cannot be resolved")
+        return _generate(smi, str(cid_val) if cid_val else _sanitize_name_for_filename(query), title, **opts)
+
+    target_cid = int(query) if query.isdigit() else None
+    result = compound = None
+    if target_cid is None:
+        result = lookup_detailed(query, use_cache=True)
+        compound = result.compound
+        if compound and compound.cid:
+            target_cid = compound.cid
+    note = _match_note(compound)
+
+    if target_cid:
+        status = download_structure(target_cid, fmt, dimension, str(output_dir), force)
+        path = output_dir / f"{target_cid}_{dimension}.{fmt}"
+        if status == "Downloaded":
+            return _Fetched("downloaded", f"CID {target_cid} -> Downloaded from PubChem", path, note)
+        if "Skipped" in status:
+            return _Fetched("skipped", f"CID {target_cid} -> {status}", path, note)
+        problem = f"CID {target_cid}: {status}"
+    else:
+        problem = result.reason or "Not found in PubChem"
+
+    can_generate = fmt in _GEN_FORMATS
+    smiles = (compound.canonical_smiles or compound.isomeric_smiles) if compound else None
+    if gen == "missing" and can_generate:
+        if not smiles:
+            val = validate_smiles(query)
+            smiles = val.canonical_smiles if val.is_valid else None
+        if smiles:
+            stem = str(target_cid) if target_cid else _sanitize_name_for_filename(query)
+            title = (compound.iupac_name if compound else None) or query
+            return _generate(smiles, stem, title, note=" (PubChem unavailable)" + note, **opts)
+
+    # A CID belongs to PubChem; a compound PubChem holds needs no other database.
+    if sources and can_generate and not query.isdigit() and not (compound and compound.cid):
+        rec, why = _from_databases(query, compound.inchikey if compound else None, sources)
+        if rec is not None:
+            stem = _sanitize_name_for_filename(f"{rec.source}_{rec.source_id}")
+            return _generate(rec.smiles, stem, rec.name or query, note=why, **opts)
+        problem += f"; {why}"
+    if result is not None and result.suggestions:
+        problem += ". Similar PubChem names (not used): " + "; ".join(result.suggestions)
+
+    if smiles and gen != "missing" and can_generate:
+        problem += ". Use --gen missing to generate it locally"
+    return _Fetched("failed", problem)
+
+
 @app.command()
 def download(
     query: Optional[str] = typer.Argument(None, help="PubChem CID, SMILES, or compound name"),
@@ -84,6 +213,11 @@ def download(
         "--gen",
         "-g",
         help="Structure generation mode: 'all' (generate all locally from SMILES) or 'missing' (generate only when not in PubChem/database)",
+    ),
+    sources: Optional[str] = typer.Option(
+        None, "--sources", "-s",
+        help="When PubChem has no record, look the name up in these databases and build the structure from their SMILES: "
+             "coconut, lotus, chembl, chebi, kegg, chemspider (needs an API key), or all.",
     ),
 ) -> None:
     """Download chemical structures from PubChem or generate 2D/3D structures locally from SMILES."""
@@ -100,263 +234,74 @@ def download(
     fmt = format.lower().strip()
     dimension = "3d" if is_3d else "2d"
 
-    if gen == "all" and fmt not in ["sdf", "mol", "pdb"]:
+    if gen == "all" and fmt not in _GEN_FORMATS:
         console.print(f"[red]✖ Structure generation does not support format '{format}'. Supported formats: sdf, mol, pdb.[/red]")
         raise typer.Exit(code=1)
+    try:
+        source_keys = _parse_sources(sources)
+    except ValueError as exc:
+        console.print(f"[red]✖ {escape(str(exc))}[/red]")
+        raise typer.Exit(code=1)
+    if source_keys and gen == "all":
+        console.print("[red]✖ --gen all works offline, so it cannot use --sources.[/red]")
+        raise typer.Exit(code=1)
+    if source_keys and fmt not in _GEN_FORMATS:
+        console.print(f"[red]✖ Structures from other databases are built locally, which supports sdf, mol and pdb, not '{format}'.[/red]")
+        raise typer.Exit(code=1)
 
-    out_dir_str = str(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    fetch = partial(_fetch_one, gen=gen, fmt=fmt, dimension=dimension, output_dir=output_dir, force=force, sources=source_keys)
 
-    # -------------------------------------------------------------------------
-    # 1. Single Query Handling
-    # -------------------------------------------------------------------------
     if query:
         query_str = str(query).strip()
-
-        if gen == "all":
-            with console.status(f"[bold green]Generating {dimension.upper()} {fmt.upper()} for '{query_str}'...[/bold green]"):
-                smi, cid_val, title = _resolve_smiles_for_query(query_str, offline=True)
-                if smi:
-                    stem = str(cid_val) if cid_val else _sanitize_name_for_filename(query_str)
-                    out_path = output_dir / f"{stem}_{dimension}.{fmt}"
-                    status = generate_structure(smi, out_path, format=fmt, dimension=dimension, force=force, title=title)
-                    if status == "Generated":
-                        console.print(f"[green]✔[/green] Successfully generated to [cyan]{out_path}[/cyan]")
-                    elif "Skipped" in status:
-                        console.print(f"[blue]ℹ[/blue] {status}")
-                    else:
-                        console.print(f"[red]✖[/red] Failed to generate: {status}")
-                        raise typer.Exit(code=1)
-                else:
-                    console.print(f"[red]✖[/red] Could not resolve SMILES for '{query_str}' to generate structure.")
-                    raise typer.Exit(code=1)
-
-        elif gen == "missing":
-            with console.status(f"[bold green]Downloading/Generating {dimension.upper()} {fmt.upper()} for '{query_str}'...[/bold green]"):
-                target_cid = int(query_str) if query_str.isdigit() else None
-                compound = None
-                failure = "Not available in PubChem, and it cannot be generated locally without a SMILES"
-                if not target_cid:
-                    result = lookup_detailed(query_str, use_cache=True)
-                    compound = result.compound
-                    if compound is None:
-                        failure = result.failure
-                    if compound and compound.cid:
-                        target_cid = compound.cid
-
-                downloaded = False
-                if target_cid:
-                    dl_status = download_structure(target_cid, fmt, dimension, out_dir_str, force)
-                    if dl_status == "Downloaded":
-                        console.print(f"[green]✔[/green] Successfully downloaded to [cyan]{output_dir}/{target_cid}_{dimension}.{fmt}[/cyan]{escape(_match_note(compound))}")
-                        downloaded = True
-                    elif "Skipped" in dl_status:
-                        console.print(f"[blue]ℹ[/blue] {dl_status}")
-                        downloaded = True
-
-                if not downloaded:
-                    # Fallback to local generation from SMILES
-                    smi = None
-                    title = query_str
-                    cid_val = target_cid
-
-                    if compound and (compound.canonical_smiles or compound.isomeric_smiles):
-                        smi = compound.canonical_smiles or compound.isomeric_smiles
-                        title = compound.iupac_name or query_str
-                    else:
-                        val = validate_smiles(query_str)
-                        if val.is_valid and val.canonical_smiles:
-                            smi = val.canonical_smiles
-
-                    if smi and fmt in ["sdf", "mol", "pdb"]:
-                        stem = str(cid_val) if cid_val else _sanitize_name_for_filename(query_str)
-                        out_path = output_dir / f"{stem}_{dimension}.{fmt}"
-                        gen_status = generate_structure(smi, out_path, format=fmt, dimension=dimension, force=force, title=title)
-                        if gen_status == "Generated":
-                            console.print(f"[green]✔[/green] (PubChem unavailable) Generated structure locally to [cyan]{out_path}[/cyan]")
-                        elif "Skipped" in gen_status:
-                            console.print(f"[blue]ℹ[/blue] {gen_status}")
-                        else:
-                            console.print(f"[red]✖[/red] Failed to generate structure: {gen_status}")
-                            raise typer.Exit(code=1)
-                    else:
-                        console.print(f"[red]✖[/red] '{escape(query_str)}': {escape(failure)}")
-                        raise typer.Exit(code=1)
-
+        action = "Generating" if gen == "all" else "Downloading"
+        with console.status(f"[bold green]{action} {dimension.upper()} {fmt.upper()} for '{escape(query_str)}'...[/bold green]"):
+            res = fetch(query_str)
+        if res.status in ("downloaded", "generated"):
+            console.print(f"[green]✔[/green] Successfully {res.status} to [cyan]{res.path}[/cyan]{escape(res.note)}")
+        elif res.status == "skipped":
+            console.print(f"[blue]ℹ[/blue] {escape(res.detail)}")
         else:
-            # Default: PubChem download
-            with console.status(f"[bold green]Downloading {dimension.upper()} {fmt.upper()} for '{query_str}'...[/bold green]"):
-                target_cid = int(query_str) if query_str.isdigit() else None
-                compound = None
-                if not target_cid:
-                    result = lookup_detailed(query_str, use_cache=True)
-                    compound = result.compound
-                    if compound and compound.cid:
-                        target_cid = compound.cid
+            console.print(f"[red]✖[/red] '{escape(query_str)}': {escape(res.detail)}")
+            raise typer.Exit(code=1)
 
-                if target_cid:
-                    status = download_structure(target_cid, fmt, dimension, out_dir_str, force)
-                    if status == "Downloaded":
-                        console.print(f"[green]✔[/green] Successfully downloaded to [cyan]{output_dir}/{target_cid}_{dimension}.{fmt}[/cyan]{escape(_match_note(compound))}")
-                    elif "Skipped" in status:
-                        console.print(f"[blue]ℹ[/blue] {status}")
-                    else:
-                        console.print(f"[red]✖[/red] Failed to download: {status}")
-                        raise typer.Exit(code=1)
-                else:
-                    console.print(f"[red]✖[/red] '{escape(query_str)}': {escape(_failure_text(result))}")
-                    raise typer.Exit(code=1)
-
-    # -------------------------------------------------------------------------
-    # 2. Batch Download/Generation from File
-    # -------------------------------------------------------------------------
     if input_file:
         if not input_file.exists():
             console.print(f"[red]✖ Input file not found: {input_file}[/red]")
             raise typer.Exit(code=1)
 
         report_file = output_dir / f"{input_file.stem}_download_report.log"
-
         try:
-            queries = parse_compounds_file(input_file)
-            queries = list(dict.fromkeys(queries))
+            queries = [str(q).strip() for q in dict.fromkeys(parse_compounds_file(input_file))]
         except Exception as e:
             console.print(f"[red]✖ Failed to parse input file: {e}[/red]")
             raise typer.Exit(code=1)
 
-        action_desc = "generating" if gen == "all" else "downloading/generating" if gen == "missing" else "downloading"
+        action_desc = "generating" if gen == "all" else "downloading/generating" if gen or source_keys else "downloading"
         console.print(f"[blue]ℹ[/blue] Batch {action_desc} structures for {len(queries)} unique compounds...")
 
-        downloaded_count = 0
-        generated_count = 0
-        skipped_count = 0
-        failed_count = 0
-        log_entries = []
-
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            BarColumn(),
-            TaskProgressColumn(),
-            console=console,
-        ) as progress:
+        results: List[Optional[_Fetched]] = [None] * len(queries)
+        with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), BarColumn(), TaskProgressColumn(),
+                      console=console) as progress, cf.ThreadPoolExecutor(max_workers=1 if gen == "all" else 4) as pool:
             task = progress.add_task("[cyan]Processing structures...", total=len(queries))
-
-            for q in queries:
-                q_str = str(q).strip()
-
-                if gen == "all":
-                    smi, cid_val, title = _resolve_smiles_for_query(q_str, offline=True)
-                    if smi:
-                        stem = str(cid_val) if cid_val else _sanitize_name_for_filename(q_str)
-                        out_path = output_dir / f"{stem}_{dimension}.{fmt}"
-                        status = generate_structure(smi, out_path, format=fmt, dimension=dimension, force=force, title=title)
-                        if status == "Generated":
-                            generated_count += 1
-                            log_entries.append(f"[GENERATED] Query: '{q_str}' -> Saved to {out_path.name}")
-                        elif "Skipped" in status:
-                            skipped_count += 1
-                            log_entries.append(f"[SKIPPED]   Query: '{q_str}' -> Reason: {status}")
-                        else:
-                            failed_count += 1
-                            log_entries.append(f"[FAILED]    Query: '{q_str}' -> Reason: {status}")
-                    else:
-                        failed_count += 1
-                        log_entries.append(f"[FAILED]    Query: '{q_str}' -> Reason: Could not resolve SMILES")
-
-                elif gen == "missing":
-                    target_cid = int(q_str) if q_str.isdigit() else None
-                    compound = None
-                    failure = "Not available in PubChem, and it cannot be generated locally without a SMILES"
-                    if not target_cid:
-                        result = lookup_detailed(q_str, use_cache=True)
-                        compound = result.compound
-                        if compound is None:
-                            failure = result.failure
-                        if compound and compound.cid:
-                            target_cid = compound.cid
-
-                    handled = False
-                    if target_cid:
-                        dl_status = download_structure(target_cid, fmt, dimension, out_dir_str, force)
-                        if dl_status == "Downloaded":
-                            downloaded_count += 1
-                            log_entries.append(f"[DOWNLOADED] Query: '{q_str}' -> CID {target_cid} -> Saved from PubChem{_match_note(compound)}")
-                            handled = True
-                        elif "Skipped" in dl_status:
-                            skipped_count += 1
-                            log_entries.append(f"[SKIPPED]    Query: '{q_str}' -> CID {target_cid} -> Reason: {dl_status}{_match_note(compound)}")
-                            handled = True
-
-                    if not handled:
-                        # Fall back to generate locally from SMILES
-                        smi = None
-                        title = q_str
-                        cid_val = target_cid
-                        if compound and (compound.canonical_smiles or compound.isomeric_smiles):
-                            smi = compound.canonical_smiles or compound.isomeric_smiles
-                            title = compound.iupac_name or q_str
-                        else:
-                            val = validate_smiles(q_str)
-                            if val.is_valid and val.canonical_smiles:
-                                smi = val.canonical_smiles
-
-                        if smi and fmt in ["sdf", "mol", "pdb"]:
-                            stem = str(cid_val) if cid_val else _sanitize_name_for_filename(q_str)
-                            out_path = output_dir / f"{stem}_{dimension}.{fmt}"
-                            gen_status = generate_structure(smi, out_path, format=fmt, dimension=dimension, force=force, title=title)
-                            if gen_status == "Generated":
-                                generated_count += 1
-                                log_entries.append(f"[GENERATED]  Query: '{q_str}' -> (PubChem unavailable) Generated locally to {out_path.name}{_match_note(compound)}")
-                            elif "Skipped" in gen_status:
-                                skipped_count += 1
-                                log_entries.append(f"[SKIPPED]    Query: '{q_str}' -> Reason: {gen_status}")
-                            else:
-                                failed_count += 1
-                                log_entries.append(f"[FAILED]     Query: '{q_str}' -> Reason: {gen_status}")
-                        else:
-                            failed_count += 1
-                            log_entries.append(f"[FAILED]     Query: '{q_str}' -> Reason: {failure}")
-
-                else:
-                    # Default: PubChem download only
-                    target_cid = int(q_str) if q_str.isdigit() else None
-                    compound = None
-                    if not target_cid:
-                        result = lookup_detailed(q_str, use_cache=True)
-                        compound = result.compound
-                        if compound and compound.cid:
-                            target_cid = compound.cid
-
-                    if target_cid:
-                        status = download_structure(target_cid, fmt, dimension, out_dir_str, force)
-                        if status == "Downloaded":
-                            downloaded_count += 1
-                            log_entries.append(f"[DOWNLOADED] Query: '{q_str}' -> CID {target_cid} -> Downloaded{_match_note(compound)}")
-                        elif "Skipped" in status:
-                            skipped_count += 1
-                            log_entries.append(f"[SKIPPED]    Query: '{q_str}' -> Reason: {status}{_match_note(compound)}")
-                        else:
-                            failed_count += 1
-                            log_entries.append(f"[FAILED]     Query: '{q_str}' -> Reason: {status}")
-                    else:
-                        failed_count += 1
-                        log_entries.append(f"[FAILED]     Query: '{q_str}' -> Reason: {_failure_text(result)}")
-
+            futures = {pool.submit(fetch, q): i for i, q in enumerate(queries)}
+            for fut in cf.as_completed(futures):
+                i = futures[fut]
+                try:
+                    results[i] = fut.result()
+                except Exception as exc:  # one bad entry must not lose the rest of the batch
+                    results[i] = _Fetched("failed", f"{type(exc).__name__}: {exc}")
                 progress.advance(task)
 
-        # Save status log
-        with open(report_file, "w", encoding="utf-8") as f:
-            f.write("\n".join(log_entries))
+        report_file.write_text("\n".join(r.log_line(q) for q, r in zip(queries, results)), encoding="utf-8")
+        counts = Counter(r.status for r in results)
 
         console.print("\n[green]✔[/green] Batch processing complete!")
-        if gen in ["all", "missing"]:
-            console.print(f"    Downloaded: [green]{downloaded_count}[/green]")
-            console.print(f"    Generated:  [green]{generated_count}[/green]")
-        else:
-            console.print(f"    Downloaded: [green]{downloaded_count}[/green]")
-        console.print(f"    Skipped (Already exist): [blue]{skipped_count}[/blue]")
-        console.print(f"    Failed/Not Found:        [red]{failed_count}[/red]")
+        console.print(f"    Downloaded: [green]{counts['downloaded']}[/green]")
+        if gen or source_keys:
+            console.print(f"    Generated:  [green]{counts['generated']}[/green]")
+        console.print(f"    Skipped (Already exist): [blue]{counts['skipped']}[/blue]")
+        console.print(f"    Failed/Not Found:        [red]{counts['failed']}[/red]")
         console.print(f"    Saved in: [cyan]{output_dir}[/cyan]")
         console.print(f"    Report log saved to: [cyan]{report_file}[/cyan]")
 

@@ -183,11 +183,12 @@ rep.corrections_by_source       # {'chembl': 0, 'chebi': 0}
 rep.rows[0].ids                 # {'chembl': 'CHEMBL1431', 'chebi': 'CHEBI:6801'}
 ```
 
-## PubChem only: `lookup` and `download`
+## `lookup` and `download`
 
-The `lookup` and `download` commands are PubChem-specific. `lookup` returns the full PubChem
-property set and caches results in the local SQLite database; `download` fetches 2D/3D structures
-as SDF/MOL. See the [CLI reference](../reference/cli.md#lookup) for the options.
+`lookup` searches PubChem only: it returns the full PubChem property set and caches results in the
+local SQLite database. `download` fetches 2D/3D structures from PubChem as SDF/MOL/PDB/PNG, and with
+`--sources` it also asks other databases for names PubChem does not know. See the
+[CLI reference](../reference/cli.md#lookup) for the options.
 
 ```bash
 chemlitmus lookup aspirin
@@ -210,6 +211,21 @@ reason and similar PubChem names; those are never used automatically. Network er
 not as "not found". A name OPSIN can parse but PubChem does not hold can be built with `--gen missing`.
 
 OPSIN is a web service, so unmatched names are sent to EMBL-EBI. Set `CHEMLITMUS_ENABLE_OPSIN=false` to prevent that.
+
+### Structures from other databases
+
+Natural products are often missing from PubChem under the name a paper uses. `download --sources`
+asks other databases for those names and builds the structure locally from their SMILES:
+
+```bash
+chemlitmus download --file names.xlsx --3d -s coconut,lotus,chebi
+chemlitmus download CNP0228556 -s coconut        # a database's own ID works too
+```
+
+Files are named after the record (`coconut_CNP0228556.0_3d.sdf`) and the report log says which
+database each one came from. A record found by name is used only when its name is the query, or
+when at least two databases return the same structure, because a loose text match can name a
+derivative. When OPSIN parsed the name, the other databases are searched by its InChIKey instead.
 
 ## From Python
 
