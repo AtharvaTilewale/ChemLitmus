@@ -16,6 +16,11 @@ CONIFERYL = "COc1cc(/C=C/CO)ccc1O"
 CONIFERYL_KEY = "JMFRWRFFLBVWSI-NSCUHMNNSA-N"
 
 
+def _text(result) -> str:
+    """Command output with Rich's line wrapping undone, so a check does not depend on terminal width."""
+    return " ".join(result.output.split())
+
+
 def _rec(source, sid, name, smiles=CONIFERYL, inchikey=CONIFERYL_KEY):
     return CompoundRecord(source=source, source_id=sid, query="q", name=name, smiles=smiles, inchikey=inchikey)
 
@@ -58,7 +63,7 @@ def test_download_builds_structure_from_another_database(offline, tmp_path):
     r = runner.invoke(app, ["download", "Coniferyl alcohol", "-s", "coconut,lotus", "--2d", "-o", str(tmp_path)])
     assert r.exit_code == 0, r.output
     assert (tmp_path / "coconut_CNP0001_2d.sdf").exists()
-    assert "structure from coconut CNP0001" in r.output
+    assert "structure from coconut CNP0001" in _text(r)
     assert offline.calls == [("Coniferyl alcohol", ["coconut", "lotus"], "auto")]
 
 
@@ -66,7 +71,7 @@ def test_download_rejects_a_record_found_under_another_name(offline, tmp_path):
     offline.records = [_rec("chebi", "CHEBI:9", "coniferyl alcohol 3-phosphate")]
     r = runner.invoke(app, ["download", "Coniferyl alcohol", "-s", "chebi", "-o", str(tmp_path)])
     assert r.exit_code == 1
-    assert "not used" in r.output and not list(tmp_path.glob("*.sdf"))
+    assert "not used" in _text(r) and not list(tmp_path.glob("*.sdf"))
 
 
 def test_download_trusts_a_record_found_by_its_own_id(offline, tmp_path):
@@ -98,7 +103,7 @@ def test_download_batch_logs_each_source_and_skips_databases_for_pubchem_hits(of
 
 def test_download_reports_databases_that_found_nothing(offline, tmp_path):
     r = runner.invoke(app, ["download", "zzz", "-s", "coconut", "-o", str(tmp_path)])
-    assert r.exit_code == 1 and "Name not found in PubChem; not found in coconut" in r.output
+    assert r.exit_code == 1 and "Name not found in PubChem; not found in coconut" in _text(r)
 
 
 @pytest.mark.parametrize("args, message", [
@@ -108,11 +113,11 @@ def test_download_reports_databases_that_found_nothing(offline, tmp_path):
 ])
 def test_download_source_options_are_checked_first(offline, tmp_path, args, message):
     r = runner.invoke(app, ["download", "x", "-o", str(tmp_path), *args])
-    assert r.exit_code == 1 and message in r.output and offline.calls == []
+    assert r.exit_code == 1 and message in _text(r) and offline.calls == []
 
 
 def test_download_chemspider_without_key_says_so(offline, tmp_path, monkeypatch):
     from chemlitmus.config import settings
     monkeypatch.setattr(settings, "chemspider_api_key", None)
     r = runner.invoke(app, ["download", "x", "-s", "chemspider", "-o", str(tmp_path)])
-    assert r.exit_code == 1 and "CHEMLITMUS_CHEMSPIDER_API_KEY" in r.output
+    assert r.exit_code == 1 and "CHEMLITMUS_CHEMSPIDER_API_KEY" in _text(r)
