@@ -309,7 +309,7 @@ R-group decomposition against a core with labelled attachment points (`[*:1]`, `
 Fetch structures from PubChem, or generate them locally from SMILES.
 
 ```
-chemlitmus download [QUERY] [--file PATH] [--format F] [--3d | --2d] [--output-dir DIR] [--force] [--gen MODE]
+chemlitmus download [QUERY] [--file PATH] [--format F] [--3d | --2d] [--output-dir DIR] [--force] [--gen MODE] [--sources LIST]
 ```
 
 | Option | Description |
@@ -321,6 +321,9 @@ chemlitmus download [QUERY] [--file PATH] [--format F] [--3d | --2d] [--output-d
 | `--output-dir`, `-o` | default `structures` |
 | `--force` | overwrite existing files (default skips them) |
 | `--gen`, `-g` | `all` — generate every structure locally, **no network**; `missing` — PubChem first, local generation when absent |
+| `--sources`, `-s` | when PubChem has no record of a name: `coconut`, `lotus`, `chebi`, `chembl`, `kegg`, `chemspider` or `all`. The structure is built locally from the database's SMILES and named `<source>_<id>_<2d/3d>.<format>`; formats `sdf`, `mol`, `pdb`. A match by name is used only when the record's name is the query or two databases return the same structure |
+
+A batch processes four compounds at a time and writes `<file>_download_report.log`, one line per entry in input order, saying where each structure came from or why there is none.
 
 Local generation: RDKit ETKDG v3 (random-coordinate fallback) + MMFF94 (UFF fallback); 2D via `Compute2DCoords`.
 
@@ -395,7 +398,7 @@ chemlitmus lookup QUERY | --file PATH [--type T] [--output PATH] [--keep-duplica
 
 `--file`/`-f` looks up every entry of a CSV, TSV, TXT, XLSX, SMI or SDF file and prints one row per query. `--output`/`-o` saves the results by extension — `.csv`, `.xlsx`, `.json`, or `.smi` (`SMILES<tab>query`, found compounds only) — next to a `<output>_report.log` that says how each query was matched or why it failed. Exit 1 when nothing is found.
 
-`--type`/`-t`: `auto` (default), `cid`, `smiles`, `name`, `inchikey`. Unknown values are rejected before any network call. PubChem only; see [Look compounds up across databases](../guides/databases.md#pubchem-only-lookup-and-download).
+`--type`/`-t`: `auto` (default), `cid`, `smiles`, `name`, `inchikey`. Unknown values are rejected before any network call. PubChem only; see [Look compounds up across databases](../guides/databases.md#lookup-and-download).
 
 ### `batch`
 
