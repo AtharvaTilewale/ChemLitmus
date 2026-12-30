@@ -6,7 +6,7 @@ import concurrent.futures
 
 from chemlitmus.config import settings
 from chemlitmus.core.database import DatabaseManager
-from chemlitmus.core.pubchem import PubChemClient, PubChemCompound
+from chemlitmus.core.pubchem import LookupResult, PubChemClient, PubChemCompound
 from chemlitmus.core.smiles import SMILESValidationResult, validate_smiles, generate_structure
 from chemlitmus.core.standardize import (
     StandardizeResult,
@@ -108,12 +108,16 @@ __author__ = "Atharva Tilewale"
 __license__ = "MIT"
 
 
-def lookup(
+def lookup_detailed(
     query: Union[str, int],
     search_type: str = "auto",
     use_cache: bool = True,
-) -> Optional[PubChemCompound]:
-    """Lookup chemical compound information from PubChem with local caching."""
+) -> LookupResult:
+    """Look a compound up in PubChem and say what happened.
+
+    Names PubChem does not know are retried with cleaned-up spellings and then parsed with OPSIN.
+    The result's ``status`` separates "not found" from a network error, and ``reason`` explains it.
+    """
     query_str = str(query).strip()
     db = DatabaseManager()
 
@@ -121,19 +125,34 @@ def lookup(
         db.init_db()
         cached = db.get_cached_compound(query_str)
         if cached:
-            return cached
+            return LookupResult(query=query_str, status="found", compound=cached)
 
-    client = PubChemClient()
-    compound = client.lookup(query_str, search_type=search_type)
+    result = PubChemClient().resolve(query_str, search_type=search_type)
+    compound = result.compound
 
-    if compound and use_cache:
+    # A structure PubChem does not hold yet is not cached: it may be added later
+    if compound and compound.cid and use_cache:
         db.cache_compound(query_str, compound)
+        # How this query was matched says nothing about a later lookup by SMILES or CID
+        plain = compound.model_copy(update={"matched_name": None, "match_method": None})
         if compound.canonical_smiles:
-            db.cache_compound(compound.canonical_smiles, compound)
-        if compound.cid:
-            db.cache_compound(str(compound.cid), compound)
+            db.cache_compound(compound.canonical_smiles, plain)
+        db.cache_compound(str(compound.cid), plain)
 
-    return compound
+    return result
+
+
+def lookup(
+    query: Union[str, int],
+    search_type: str = "auto",
+    use_cache: bool = True,
+) -> Optional[PubChemCompound]:
+    """Lookup chemical compound information from PubChem with local caching.
+
+    Returns None on any failure; use :func:`lookup_detailed` for the reason.
+    """
+    return lookup_detailed(query, search_type=search_type, use_cache=use_cache).compound
+
 
 def lookup_by_name(name: str, use_cache: bool = True) -> Optional[PubChemCompound]:
     """
@@ -146,27 +165,7 @@ def lookup_by_name(name: str, use_cache: bool = True) -> Optional[PubChemCompoun
     Returns:
         PubChemCompound object or None if not found
     """
-    name_str = str(name).strip()
-    db = DatabaseManager() if use_cache else None
-    
-    if use_cache:
-        db.init_db()
-        cached = db.get_cached_compound(name_str)
-        if cached:
-            return cached
-            
-    # Fetch from PubChem
-    client = PubChemClient()
-    result = client.lookup_by_name(name_str)
-    
-    if result and use_cache and result:
-        db.cache_compound(name_str, result)
-        if result.canonical_smiles:
-            db.cache_compound(result.canonical_smiles, result)
-        if result.cid:
-            db.cache_compound(str(result.cid), result)
-        
-    return result
+    return lookup(name, search_type="name", use_cache=use_cache)
 
 def lookup_file(
     input_file: Union[str, Path],
@@ -356,6 +355,8 @@ __all__ = [
     "FilterResult",
     "SimilarityResult",
     "PubChemClient",
+    "LookupResult",
+    "lookup_detailed",
     "PubChemCompound",
     "DatabaseManager",
 ]

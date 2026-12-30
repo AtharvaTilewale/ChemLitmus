@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Name clean-up** — `lookup`, `batch` and `download` retry a name PubChem does not know with Greek letters spelled out, `3_4-` read as `3,4-`, missing spaces restored (`Coniferylalcohol`) and `A (or B)` split into its two names. Two names for different compounds are reported as ambiguous. Rewrites that could change the compound (`phenylacetate` → `phenyl acetate`) are never tried.
+- **OPSIN fallback** — systematic names are parsed with the EMBL-EBI OPSIN service and matched to PubChem by InChIKey. Only clean parses are accepted. Turn it off with `CHEMLITMUS_ENABLE_OPSIN=false`.
+- `lookup_detailed()` and `LookupResult`; `PubChemCompound` gains `matched_name` and `match_method`, which also appear in `batch` output.
+
+### Changed
+
+- Failure messages and report logs state the actual reason (not found, ambiguous, timeout, no connection, HTTP status) and list similar PubChem names, instead of always saying "Could not resolve PubChem CID".
+
 ## [1.0.0] - 2026-10-09
 
 Initial release.

@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     pubchem_base_url: str = "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
     pubchem_timeout: int = Field(default=10, description="HTTP timeout in seconds")
     pubchem_retries: int = Field(default=3, description="Number of retry attempts")
+    enable_opsin: bool = Field(default=True, description="Send names PubChem does not know to the OPSIN web service")
+    opsin_base_url: str = "https://www.ebi.ac.uk/opsin/ws"
 
     # Performance
     batch_size: int = Field(default=50, description="Batch size for bulk operations")

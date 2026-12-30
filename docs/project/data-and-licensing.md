@@ -32,6 +32,10 @@ Pass `--library PATH` to `smartsaudit` (or `library=` to `audit_smarts`) to repl
 
 `lookup`, `batch`, `download` and `iupacname --online` query the [PubChem PUG REST](https://pubchem.ncbi.nlm.nih.gov/docs/pug-rest) service. PubChem data are in the public domain in the United States; PubChem asks users to respect its [usage policy](https://pubchem.ncbi.nlm.nih.gov/docs/programmatic-access) — no more than five requests per second, and no more than 400 requests per minute. ChemLitmus throttles to two per second by default. Cached results in your local SQLite database are your own copy.
 
+### OPSIN
+
+Names PubChem does not know are sent to the [OPSIN web service](https://www.ebi.ac.uk/opsin/) hosted by EMBL-EBI, unless `CHEMLITMUS_ENABLE_OPSIN=false`. Cite Lowe et al., *J. Chem. Inf. Model.* 2011.
+
 ### ChEMBL
 
 `resolve` with `chembl` queries the [ChEMBL web services](https://www.ebi.ac.uk/chembl/api/data/docs). ChEMBL data are licensed under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/); please cite Zdrazil et al., *Nucleic Acids Res.* 2024 when results are published.

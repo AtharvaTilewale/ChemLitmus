@@ -8,7 +8,7 @@ from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
 
 from chemlitmus import (
-    lookup,
+    lookup_detailed,
 )
 from chemlitmus.core.pubchem import PubChemCompound
 from chemlitmus.utils.parsers import parse_compounds_file
@@ -266,16 +266,21 @@ def lookup_cmd(
         console.print(f"[red]Error:[/red] Unknown --type {search_type!r}. Valid: {sorted(_valid_types)}")
         raise typer.Exit(code=1)
     with console.status(f"[bold green]Searching for '{query}'...[/bold green]"):
-        compound = lookup(query, search_type=search_type, use_cache=not no_cache)
+        result = lookup_detailed(query, search_type=search_type, use_cache=not no_cache)
+    compound = result.compound
 
     if not compound:
-        console.print(f"[red]✖ No compound found for query:[/red] [bold]{query}[/bold]")
+        console.print(f"[red]✖ No compound found for query:[/red] [bold]{escape(query)}[/bold]\n  {escape(result.failure)}")
         raise typer.Exit(code=1)
 
     table = Table(title=f"Compound Details: {query}", show_header=True, header_style="bold blue")
     table.add_column("Property", style="cyan", width=24)
     table.add_column("Value", style="white")
 
+    if compound.match_method:
+        table.add_row("Matched as", escape(" — ".join(x for x in (compound.matched_name, compound.match_method) if x)))
+    if result.reason:
+        table.add_row("Note", escape(result.reason))
     if compound.cid:
         table.add_row("PubChem CID", str(compound.cid))
     if compound.iupac_name:
@@ -349,14 +354,16 @@ def batch(
         task = progress.add_task("[cyan]Looking up compounds...", total=len(queries))
 
         for query in queries:
-            compound = lookup(query, use_cache=True)
+            result = lookup_detailed(query, use_cache=True)
+            compound = result.compound
             if compound:
                 results.append(compound)
                 found_count += 1
-                log_entries.append(f"[SUCCESS] Query: '{query}' -> Found CID: {compound.cid}")
+                log_entries.append(f"[SUCCESS] Query: '{query}' -> " + (f"Found CID: {compound.cid}" if compound.cid else result.reason)
+                                   + (f" (matched as '{compound.matched_name}': {compound.match_method})" if compound.matched_name else ""))
             else:
                 results.append(PubChemCompound(input_query=query))
-                log_entries.append(f"[FAILED]  Query: '{query}' -> Reason: Not found in PubChem")
+                log_entries.append(f"[FAILED]  Query: '{query}' -> Reason: {result.failure}")
 
             progress.advance(task)
 

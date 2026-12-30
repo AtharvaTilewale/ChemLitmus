@@ -229,6 +229,7 @@ def test_download_gen_all_is_offline(tmp_path, monkeypatch):
     import chemlitmus.cli.commands.structures as m
     def boom(*a, **k): raise AssertionError("network lookup attempted in --gen all")
     monkeypatch.setattr(m, "lookup", boom)
+    monkeypatch.setattr(m, "lookup_detailed", boom)
     r = runner.invoke(app, ["download", "CCO", "--gen", "all", "--2d", "--format", "mol", "--output-dir", str(tmp_path)])
     assert r.exit_code == 0, r.output
     assert any(p.suffix == ".mol" for p in tmp_path.iterdir())

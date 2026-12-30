@@ -168,6 +168,20 @@ chemlitmus lookup 2244 --type cid --json
 chemlitmus download CCO --format sdf --gen 3d -o ethanol.sdf
 ```
 
+### When PubChem does not know the name
+
+PubChem matches names exactly. When a name is not found, `lookup`, `batch` and `download` try, in order:
+
+1. a cleaned-up spelling: `β` → `beta`, `3_4-` → `3,4-`, `Coniferylalcohol` → `Coniferyl alcohol`;
+2. both halves of `A (or B)`, which must not name different compounds;
+3. [OPSIN](https://www.ebi.ac.uk/opsin/), which turns a systematic name into a structure that is then looked up by InChIKey.
+
+The spelling that matched is shown and written to the report log. If nothing matches, the log gives the
+reason and similar PubChem names; those are never used automatically. Network errors are reported as such,
+not as "not found". A name OPSIN can parse but PubChem does not hold can be built with `--gen missing`.
+
+OPSIN is a web service, so unmatched names are sent to EMBL-EBI. Set `CHEMLITMUS_ENABLE_OPSIN=false` to prevent that.
+
 ## From Python
 
 ```python

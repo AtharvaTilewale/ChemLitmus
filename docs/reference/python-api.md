@@ -271,13 +271,19 @@ Identifiers for one InChIKey across the [UniChem](https://www.ebi.ac.uk/unichem/
 
 ### `lookup(query, search_type='auto', use_cache=True) -> PubChemCompound | None`
 
+`None` on any failure. Names PubChem does not know are retried with cleaned-up spellings and OPSIN.
+
+### `lookup_detailed(query, search_type='auto', use_cache=True) -> LookupResult`
+
+The same lookup with an explanation: `query, status ('found' | 'not found' | 'ambiguous' | 'error'), compound, reason, suggestions`.
+
 ### `lookup_by_name(name, use_cache=True) -> PubChemCompound | None`
 
 ### `lookup_file(input_file, output_file=None, output_format='csv', remove_duplicates=True, progress_callback=None) -> list[PubChemCompound]`
 
 ### `download_structure(cid, format='sdf', dimension='3d', output_dir='structures', force=False) -> str`
 
-`PubChemCompound`: `input_query, cid, title, iupac_name, molecular_formula, molecular_weight, canonical_smiles, isomeric_smiles, inchikey, inchi, xlogp, hbond_donor_count, hbond_acceptor_count`.
+`PubChemCompound`: `input_query, cid, title, iupac_name, molecular_formula, molecular_weight, canonical_smiles, isomeric_smiles, inchikey, inchi, xlogp, hbond_donor_count, hbond_acceptor_count, matched_name, match_method`.
 
 Lower-level: `PubChemClient` (rate-limited HTTP client) and `DatabaseManager` (SQLite cache) are exported for advanced use; see their docstrings.
 
