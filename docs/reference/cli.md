@@ -24,10 +24,10 @@ chemlitmus audit DATASET [--output-dir DIR] [--config PRESET|FILE] [--structure-
     [--split-column C] [--endpoint-column C] [--units-column C] [--relation-column C] [--date-column C]
     [--source-column C] [--target-column C] [--first-column] [--clean] [--exclude-codes LIST] [--exclude-severity S]
     [--fail-on-severity S] [--max-invalid-fraction F] [--max-duplicate-fraction F] [--no-split-overlap]
-    [--no-label-conflicts] [--require-complete]
+    [--no-label-conflicts] [--require-complete] [--jobs N]
 ```
 
-Full dataset audit: parsing, standardisation provenance, identity groups, structural flags, descriptors, alerts, leakage and label conflicts. Writes `records.csv`, `issues.csv`, `identity_groups.csv`, `summary.json`, `audit.json`, `policy.json`, `manifest.json`, `report.html` (and `clean.csv` + `exclusions.csv` with `--clean`). Exit **0** pass · **1** configuration error · **3** gate violated · **4** processing incomplete. See [Audit a dataset](../guides/audit-a-dataset.md).
+Full dataset audit: parsing, standardisation provenance, identity groups, structural flags, descriptors, alerts, leakage and label conflicts. Writes `records.csv`, `issues.csv`, `identity_groups.csv`, `summary.json`, `audit.json`, `policy.json`, `manifest.json`, `report.html` (and `clean.csv` + `exclusions.csv` with `--clean`). Exit **0** pass · **1** configuration error · **3** gate violated · **4** processing incomplete. `--jobs`/`-j` spreads the work over CPU cores (`0` = all, default 1); results are identical. See [Audit a dataset](../guides/audit-a-dataset.md).
 
 ### `leakage`
 
@@ -246,7 +246,7 @@ Compare two SMARTS catalogues by behaviour on the reference library. `OLD`/`NEW`
 Drug-likeness and ADMET rules with PAINS alerts.
 
 ```
-chemlitmus filter [SMILES] [--file PATH] [--rules LIST] [--fail] [--qed-min F] [--output PATH] [--prep PREP]
+chemlitmus filter [SMILES] [--file PATH] [--rules LIST] [--fail] [--qed-min F] [--output PATH] [--prep PREP] [--jobs N]
 ```
 
 | Option | Description |
@@ -257,6 +257,7 @@ chemlitmus filter [SMILES] [--file PATH] [--rules LIST] [--fail] [--qed-min F] [
 | `--qed-min` | batch: drop compounds below this QED |
 | `--prep` | molecule preparation for substructure-based rules: `implicit-h` (default) · `explicit-h` · `kekule`. Recorded in output |
 | `--output`, `-o` | CSV with properties, per-rule pass/fail, `passes_all`, `preparation` |
+| `--jobs`, `-j` | batch: CPU cores to use, `0` for all (default 1). Files under 500 compounds use one; the output does not depend on it |
 
 Rule definitions: Lipinski MW ≤ 500, LogP ≤ 5, HBD ≤ 5, HBA ≤ 10 · Veber RotB ≤ 10, TPSA ≤ 140 · Ghose 160 ≤ MW ≤ 480, −0.4 ≤ LogP ≤ 5.6, 20 ≤ heavy atoms ≤ 70, 40 ≤ MR ≤ 130 · Egan TPSA ≤ 131.6, LogP ≤ 5.88 · Ro3 MW ≤ 300, LogP ≤ 3, HBD ≤ 3, HBA ≤ 3 · PAINS: RDKit `FilterCatalog` PAINS A/B/C.
 

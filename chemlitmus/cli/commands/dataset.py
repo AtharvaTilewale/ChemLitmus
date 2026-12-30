@@ -45,6 +45,7 @@ def audit_cmd(
     no_split_overlap: bool = typer.Option(False, "--no-split-overlap", help="Gate: exit 3 on any split overlap at the policy identity level."),
     no_label_conflicts: bool = typer.Option(False, "--no-label-conflicts", help="Gate: exit 3 on any label conflict."),
     require_complete: bool = typer.Option(False, "--require-complete", help="Gate: exit 4 when any computation failed."),
+    jobs: int = typer.Option(1, "--jobs", "-j", help="CPU cores to use (0 = all). Files under 500 records use one. Results do not depend on it."),
 ) -> None:
     """Audit a chemical dataset: parsing, standardisation, identity groups, structural flags,
     descriptors, alerts, split leakage and label conflicts — with every record accounted for.
@@ -73,7 +74,7 @@ def audit_cmd(
             task = progress.add_task("Auditing...", total=None)
             audit = audit_dataset(str(dataset), policy=policy, structure_column=structure_column, id_column=id_column, roles=roles or None,
                                   ambiguous="first" if first_column else "error",
-                                  progress_callback=lambda n, total: progress.update(task, total=total, completed=n))
+                                  progress_callback=lambda n, total: progress.update(task, total=total, completed=n), jobs=jobs)
     except (SchemaError, ValueError) as exc:
         console.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1)

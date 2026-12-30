@@ -202,6 +202,7 @@ def filter_cmd(
     qed_min: float = typer.Option(0.0, "--qed-min", help="Minimum QED score to keep (0.0-1.0)"),
     output: Optional[Path] = typer.Option(None, "--output", "-o", help="Save results to CSV file"),
     prep: str = typer.Option("implicit-h", "--prep", help="Molecule preparation for substructure-based rules: implicit-h (default), explicit-h or kekule. Recorded in the output."),
+    jobs: int = typer.Option(1, "--jobs", "-j", help="Batch: CPU cores to use (0 = all). Files under 500 compounds use one."),
 ) -> None:
     """Apply drug-likeness and ADMET filters to SMILES compounds (offline, RDKit-based).
 
@@ -293,58 +294,55 @@ def filter_cmd(
     fail_count = 0
     error_count = 0
 
+    try:  # a bad --prep / --rules value is a usage error, not a per-compound failure
+        apply_filters("C", rules=rule_list, preparation=prep)
+    except ValueError as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+    from functools import partial
+    from chemlitmus.core.cheminfo import filter_one
+    from chemlitmus.utils.parallel import parallel_map
+
     with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"),
                   BarColumn(), TaskProgressColumn(), console=console) as progress:
         task = progress.add_task("[green]Applying filters...", total=len(queries))
-        for q in queries:
-            try:
-                r = apply_filters(q.strip(), rules=rule_list, preparation=prep)
-                if r.error:
-                    error_count += 1
-                    progress.advance(task)
-                    continue
+        results = parallel_map(partial(filter_one, rules=rule_list, preparation=prep), queries, jobs=jobs,
+                               on_result=lambda n: progress.update(task, completed=n))
 
-                # Apply QED threshold
-                if qed_min > 0 and (r.qed_score is None or r.qed_score < qed_min):
-                    progress.advance(task)
-                    continue
-
-                is_kept = (r.passes_all and not fail) or (not r.passes_all and fail)
-                if is_kept:
-                    row = {
-                        "smiles": r.smiles,
-                        "mw": r.molecular_weight,
-                        "logp": r.logp,
-                        "hbd": r.hbd,
-                        "hba": r.hba,
-                        "tpsa": r.tpsa,
-                        "rotatable_bonds": r.rotatable_bonds,
-                        "heavy_atoms": r.heavy_atom_count,
-                        "qed": r.qed_score,
-                        "lipinski": r.lipinski.passed if r.lipinski else "",
-                        "veber": r.veber.passed if r.veber else "",
-                        "ghose": r.ghose.passed if r.ghose else "",
-                        "egan": r.egan.passed if r.egan else "",
-                        "ro3": r.ro3.passed if r.ro3 else "",
-                        "pains_clean": r.pains.passed if r.pains else "",
-                        "passes_all": r.passes_all,
-                        "preparation": r.preparation,
-                    }
-                    rows.append(row)
-
-                if r.passes_all:
-                    pass_count += 1
-                else:
-                    fail_count += 1
-            except ValueError as exc:
-                # a bad --prep / --rules value is a usage error, not a per-compound failure
-                progress.stop()
-                console.print(f"[red]Error:[/red] {exc}")
-                raise typer.Exit(code=1)
-            except Exception as exc:
-                error_count += 1
-                logger.warning("filter failed for %r: %s", q, exc)
-            progress.advance(task)
+    for q, r in zip(queries, results):
+        if r.error:
+            error_count += 1
+            if not r.error.startswith("Invalid SMILES"):
+                logger.warning("filter failed for %r: %s", q, r.error)
+            continue
+        # Apply QED threshold
+        if qed_min > 0 and (r.qed_score is None or r.qed_score < qed_min):
+            continue
+        if (r.passes_all and not fail) or (not r.passes_all and fail):
+            rows.append({
+                "smiles": r.smiles,
+                "mw": r.molecular_weight,
+                "logp": r.logp,
+                "hbd": r.hbd,
+                "hba": r.hba,
+                "tpsa": r.tpsa,
+                "rotatable_bonds": r.rotatable_bonds,
+                "heavy_atoms": r.heavy_atom_count,
+                "qed": r.qed_score,
+                "lipinski": r.lipinski.passed if r.lipinski else "",
+                "veber": r.veber.passed if r.veber else "",
+                "ghose": r.ghose.passed if r.ghose else "",
+                "egan": r.egan.passed if r.egan else "",
+                "ro3": r.ro3.passed if r.ro3 else "",
+                "pains_clean": r.pains.passed if r.pains else "",
+                "passes_all": r.passes_all,
+                "preparation": r.preparation,
+            })
+        if r.passes_all:
+            pass_count += 1
+        else:
+            fail_count += 1
 
     # Show summary table (first 20)
     summary_table = Table(show_header=True, header_style="bold magenta",

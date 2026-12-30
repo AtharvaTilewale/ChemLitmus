@@ -208,6 +208,19 @@ def compute_fingerprint(
     return _build(fp_type.lower())
 
 
+_PAINS = None
+
+
+def _pains_catalog():
+    """The PAINS catalogue, built once: building it takes ten times longer than matching a molecule."""
+    global _PAINS
+    if _PAINS is None:
+        params = FilterCatalog.FilterCatalogParams()
+        params.AddCatalog(FilterCatalog.FilterCatalogParams.FilterCatalogs.PAINS)
+        _PAINS = FilterCatalog.FilterCatalog(params)
+    return _PAINS
+
+
 def apply_filters(
     smiles: str,
     rules: Optional[List[str]] = None,
@@ -340,10 +353,7 @@ def apply_filters(
         rule_pass_list.append(p)
 
     if "pains" in active_rules:
-        params = FilterCatalog.FilterCatalogParams()
-        params.AddCatalog(FilterCatalog.FilterCatalogParams.FilterCatalogs.PAINS)
-        catalog = FilterCatalog.FilterCatalog(params)
-        entry = catalog.GetFirstMatch(prepare_molecule(mol, preparation))
+        entry = _pains_catalog().GetFirstMatch(prepare_molecule(mol, preparation))
         has_alert = entry is not None
         result.pains = RuleResult(
             passed=not has_alert,
@@ -354,6 +364,15 @@ def apply_filters(
     # QED is informational only - not added to the pass list
     result.passes_all = all(rule_pass_list) if rule_pass_list else False
     return result
+
+
+def filter_one(smiles: str, rules: Optional[List[str]] = None, preparation: str = "implicit-h") -> FilterResult:
+    """:func:`apply_filters` for batch work: an unexpected failure becomes the result's ``error``
+    instead of an exception. Check ``rules`` and ``preparation`` first; bad values give an error per molecule."""
+    try:
+        return apply_filters(smiles.strip(), rules=rules, preparation=preparation)
+    except Exception as exc:
+        return FilterResult(smiles=smiles, error=f"{type(exc).__name__}: {exc}", preparation=preparation)
 
 
 def compute_similarity(

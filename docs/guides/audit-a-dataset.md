@@ -80,6 +80,13 @@ severity of every issue code.
 Nothing is dropped silently: `n_total == n_ok + n_empty + n_invalid + n_unsupported + n_error`,
 and `clean.csv` + `exclusions.csv` always sum back to the input.
 
+### Large datasets
+
+`--jobs N` (`-j`) annotates records on N CPU cores; `-j 0` uses all of them. The outputs are
+identical to a one-core run. Each core holds its own copy of RDKit, so on a machine short of memory
+use fewer. Files under 500 records always run on one core, since starting the workers takes about
+a second. On 5,000 molecules, one core took 28 s and eight took 7 s.
+
 ## Gates for CI
 
 ```bash

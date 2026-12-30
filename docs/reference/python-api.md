@@ -47,9 +47,9 @@ The single strict parser every structure-consuming function uses. Internal white
 
 ## Dataset audit, leakage and labels
 
-### `audit_dataset(source, policy=None, structure_column=None, id_column=None, roles=None, ambiguous='error', progress_callback=None) -> DatasetAudit`
+### `audit_dataset(source, policy=None, structure_column=None, id_column=None, roles=None, ambiguous='error', progress_callback=None, jobs=1) -> DatasetAudit`
 
-`DatasetAudit`: `schema_version, source_file, policy, policy_hash, roles, summary (AuditSummary), records (list[RecordAnnotation]), groups, issues, leakage, label_conflicts`. `RecordAnnotation` carries the parsed and standardised structures, `transformations` (before/after, `changed_text`, `changed_identity`, `identity_relation`), identity keys, structural counts, descriptors, scaffold, alerts with matched atoms, split and issues. `ISSUE_CATALOGUE` maps every code to (default severity, meaning, suggested action).
+`DatasetAudit`: `schema_version, source_file, policy, policy_hash, roles, summary (AuditSummary), records (list[RecordAnnotation]), groups, issues, leakage, label_conflicts`. `RecordAnnotation` carries the parsed and standardised structures, `transformations` (before/after, `changed_text`, `changed_identity`, `identity_relation`), identity keys, structural counts, descriptors, scaffold, alerts with matched atoms, split and issues. `ISSUE_CATALOGUE` maps every code to (default severity, meaning, suggested action). `jobs` annotates records on that many processes (`0` = every core); the result is identical, and inputs under 500 records use one. Call it under `if __name__ == "__main__":` in a script, as for any multiprocessing code.
 
 ### `leakage_report(splits, policy=None, reference=None) -> LeakageReport`
 
