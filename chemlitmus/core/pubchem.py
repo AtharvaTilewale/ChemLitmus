@@ -3,7 +3,7 @@
 import time
 import threading
 import urllib.parse
-from typing import Optional, Dict, Any, Union
+from typing import Optional, Dict, Any, List, Tuple, Union
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from chemlitmus.logging_config import logger
 from chemlitmus.config import settings
+from chemlitmus.core.names import clean_name, name_variants, split_alternatives
 
 # -------------------------------------------------------------------------
 # Data Models
@@ -31,6 +32,34 @@ class PubChemCompound(BaseModel):
     xlogp: Optional[float] = None
     hbond_donor_count: Optional[int] = None
     hbond_acceptor_count: Optional[int] = None
+    matched_name: Optional[str] = Field(None, description="Spelling that matched, when it was not the query as written.")
+    match_method: Optional[str] = Field(None, description="How that spelling was reached, e.g. 'cleaned spelling' or 'OPSIN'.")
+
+
+class LookupResult(BaseModel):
+    """Outcome of one lookup, including why it failed."""
+    query: str
+    status: str = Field(description="'found' | 'not found' | 'ambiguous' | 'error'")
+    compound: Optional[PubChemCompound] = None
+    reason: Optional[str] = Field(None, description="Why there is no compound, or no CID.")
+    suggestions: List[str] = Field(default_factory=list, description="Similar PubChem names. Never used automatically.")
+
+    @property
+    def failure(self) -> str:
+        """Reason plus suggestions, for logs and messages."""
+        text = self.reason or "Not found in PubChem"
+        if self.suggestions:
+            text += ". Similar PubChem names (not used): " + "; ".join(self.suggestions)
+        return text
+
+def _describe_network_error(exc: Exception) -> str:
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "PubChem timed out"
+    if isinstance(exc, requests.exceptions.RetryError):
+        return "PubChem is busy or unavailable (retries exhausted)"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "Could not connect to PubChem"
+    return f"PubChem request failed ({type(exc).__name__})"
 
 # -------------------------------------------------------------------------
 # PubChem API Client
@@ -58,6 +87,9 @@ class PubChemClient:
             "HBondDonorCount,HBondAcceptorCount"
         )
         
+        # Why the last request produced no data; None after a success or a plain "not found"
+        self.last_error: Optional[str] = None
+
         # Setup robust session with Retry logic for transient server errors (500, 502, 503, 504)
         self.session = requests.Session()
         retries = Retry(
@@ -82,6 +114,7 @@ class PubChemClient:
     def _make_request(self, url: str) -> Optional[Dict[str, Any]]:
         """Execute the HTTP GET request with rate limiting and error handling."""
         self._enforce_rate_limit()
+        self.last_error = None
         
         try:
             logger.debug(f"Requesting PubChem URL: {url}")
@@ -94,10 +127,14 @@ class PubChemClient:
                 return None
             else:
                 logger.warning(f"PubChem API error {response.status_code}: {response.text}")
+                # 400 means PubChem could not read this query, not that the service failed
+                if response.status_code != 400:
+                    self.last_error = f"PubChem returned HTTP {response.status_code}"
                 return None
                 
         except requests.exceptions.RequestException as e:
             logger.error(f"Network error querying PubChem: {e}")
+            self.last_error = _describe_network_error(e)
             return None
 
     def _parse_response(self, data: Dict[str, Any], input_query: str) -> Optional[PubChemCompound]:
@@ -235,6 +272,124 @@ class PubChemClient:
         logger.error(f"Unknown search_type: {search_type}")
         return None
     
+    # -------------------------------------------------------------------------
+    # Lookup with name fallbacks and a reason for every failure
+    # -------------------------------------------------------------------------
+
+    def resolve(self, query: str, search_type: str = "auto") -> LookupResult:
+        """Look ``query`` up and, for a name PubChem does not know, try harder.
+
+        Order: the query as written, then cleaned-up spellings, then both halves of
+        ``"A (or B)"`` (which must not name different compounds), then OPSIN. A rewritten match
+        is recorded in ``matched_name`` / ``match_method``. A network failure ends the search
+        with status ``error``, so an outage is never reported as "not found".
+        """
+        q = str(query).strip()
+        compound = self.lookup(q, search_type)
+        if compound:
+            return LookupResult(query=q, status="found", compound=compound)
+        if self.last_error:
+            return LookupResult(query=q, status="error", reason=self.last_error)
+
+        kind = self._query_kind(q, search_type.lower())
+        if kind != "name":
+            return LookupResult(query=q, status="not found", reason=f"PubChem has no record for this {kind}")
+
+        for spelling, change in name_variants(q):
+            compound = self.lookup_by_name(spelling)
+            if compound:
+                return self._matched(q, compound, spelling, change)
+            if self.last_error:
+                return LookupResult(query=q, status="error", reason=self.last_error)
+
+        pair = split_alternatives(q)
+        if pair:
+            hits = []
+            for part in pair:
+                hit = self.lookup_by_name(part)
+                if self.last_error:
+                    return LookupResult(query=q, status="error", reason=self.last_error)
+                if hit:
+                    hits.append((part, hit))
+            if len({hit.cid for _, hit in hits}) > 1:
+                named = " and ".join(f"'{part}' (CID {hit.cid})" for part, hit in hits)
+                return LookupResult(query=q, status="ambiguous", reason=f"Two names for different compounds: {named}")
+            if hits:
+                return self._matched(q, hits[0][1], hits[0][0], "split two names")
+
+        parsed, opsin_error = self._opsin(clean_name(q))
+        if parsed:
+            compound = self.lookup_by_inchikey(parsed["stdinchikey"])
+            if self.last_error:
+                return LookupResult(query=q, status="error", reason=self.last_error)
+            if compound:
+                return self._matched(q, compound, compound.title or compound.iupac_name, "OPSIN")
+            compound = PubChemCompound(
+                input_query=q, canonical_smiles=parsed["smiles"], isomeric_smiles=parsed["smiles"],
+                inchi=parsed.get("stdinchi"), inchikey=parsed["stdinchikey"], match_method="OPSIN",
+            )
+            return LookupResult(query=q, status="found", compound=compound,
+                                reason="OPSIN parsed the name, but PubChem has no record of that structure")
+
+        reason = "Name not found in PubChem"
+        if opsin_error:
+            reason += f" ({opsin_error})"
+        elif settings.enable_opsin:
+            reason += ", and OPSIN could not parse it"
+        return LookupResult(query=q, status="not found", reason=reason, suggestions=self.suggest_names(clean_name(q)))
+
+    @staticmethod
+    def _matched(query: str, compound: PubChemCompound, name: Optional[str], method: str) -> LookupResult:
+        compound = compound.model_copy(update={"input_query": query, "matched_name": name, "match_method": method})
+        return LookupResult(query=query, status="found", compound=compound)
+
+    @staticmethod
+    def _query_kind(query: str, search_type: str) -> str:
+        """What :meth:`lookup` treated the query as: 'CID', 'InChIKey', 'SMILES' or 'name'."""
+        explicit = {"cid": "CID", "inchikey": "InChIKey", "smiles": "SMILES", "name": "name"}
+        if search_type in explicit:
+            return explicit[search_type]
+        if query.isdigit():
+            return "CID"
+        if len(query) == 27 and query[14] == "-" and query[25] == "-":
+            return "InChIKey"
+        from chemlitmus.core.smiles import validate_smiles
+        return "SMILES" if validate_smiles(query).is_valid else "name"
+
+    def _opsin(self, name: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        """Parse a systematic name with OPSIN: ``(structure, None)``, ``(None, None)`` when the
+        name cannot be parsed cleanly, or ``(None, error)`` when the service did not answer."""
+        if not settings.enable_opsin:
+            return None, None
+        url = f"{settings.opsin_base_url.rstrip('/')}/{urllib.parse.quote(name, safe='')}.json"
+        try:
+            response = self.session.get(url, timeout=settings.pubchem_timeout)
+            if response.status_code == 404:                 # OPSIN's answer for an unparsable name
+                return None, None
+            if response.status_code != 200:
+                return None, f"OPSIN returned HTTP {response.status_code}"
+            data = response.json()
+        except (requests.exceptions.RequestException, ValueError) as e:
+            logger.warning(f"OPSIN lookup failed for '{name}': {e}")
+            return None, "OPSIN did not respond"
+        # WARNING means OPSIN had to guess (e.g. ignored stereochemistry); only accept a clean parse
+        if data.get("status") == "SUCCESS" and data.get("smiles") and data.get("stdinchikey"):
+            return data, None
+        return None, None
+
+    def suggest_names(self, name: str, limit: int = 3) -> List[str]:
+        """Similar names from PubChem's autocomplete service; empty on any failure."""
+        root = self.base_url.removesuffix("/pug")
+        url = f"{root}/autocomplete/compound/{urllib.parse.quote(name, safe='')}/json?limit={limit}"
+        self._enforce_rate_limit()
+        try:
+            response = self.session.get(url, timeout=settings.pubchem_timeout)
+            if response.status_code != 200:
+                return []
+            return list((response.json().get("dictionary_terms") or {}).get("compound") or [])[:limit]
+        except (requests.exceptions.RequestException, ValueError, AttributeError):
+            return []
+
     def download_structure(self, cid: int, format: str = "sdf", dimension: str = "3d", output_dir: str = "structures", force: bool = False) -> str:
         """
         Download physical structure file from PubChem.

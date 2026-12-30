@@ -5,11 +5,12 @@ from typing import Optional
 import re
 import hashlib
 import typer
+from rich.markup import escape
 from rich.table import Table
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
 
 from chemlitmus import (
-    lookup, download_structure, generate_structure, validate_smiles,
+    lookup, lookup_detailed, download_structure, generate_structure, validate_smiles,
     validate_reaction, generate_conformers, augment_smiles, map_atoms,
 )
 from chemlitmus.utils.parsers import parse_compounds_file
@@ -26,6 +27,20 @@ def _sanitize_name_for_filename(name: str) -> str:
         short_hash = hashlib.md5(str(name).encode("utf-8")).hexdigest()[:8]
         clean = clean[:30] + "_" + short_hash
     return clean
+
+def _failure_text(result) -> str:
+    """Why a lookup gave no CID, with the way forward when a structure is known anyway."""
+    text = result.failure
+    if result.compound is not None:
+        text += ". Use --gen missing to generate it locally"
+    return text
+
+def _match_note(compound) -> str:
+    """How a query was matched, when not as written: " (matched as 'X': cleaned spelling)"."""
+    if compound is None or not compound.match_method:
+        return ""
+    name = f"matched as '{compound.matched_name}': " if compound.matched_name else "structure from "
+    return f" ({name}{compound.match_method})"
 
 def _resolve_smiles_for_query(query_str: str, offline: bool = False) -> tuple[Optional[str], Optional[int], Optional[str]]:
     """
@@ -120,8 +135,12 @@ def download(
             with console.status(f"[bold green]Downloading/Generating {dimension.upper()} {fmt.upper()} for '{query_str}'...[/bold green]"):
                 target_cid = int(query_str) if query_str.isdigit() else None
                 compound = None
+                failure = "Not available in PubChem, and it cannot be generated locally without a SMILES"
                 if not target_cid:
-                    compound = lookup(query_str, use_cache=True)
+                    result = lookup_detailed(query_str, use_cache=True)
+                    compound = result.compound
+                    if compound is None:
+                        failure = result.failure
                     if compound and compound.cid:
                         target_cid = compound.cid
 
@@ -129,7 +148,7 @@ def download(
                 if target_cid:
                     dl_status = download_structure(target_cid, fmt, dimension, out_dir_str, force)
                     if dl_status == "Downloaded":
-                        console.print(f"[green]✔[/green] Successfully downloaded to [cyan]{output_dir}/{target_cid}_{dimension}.{fmt}[/cyan]")
+                        console.print(f"[green]✔[/green] Successfully downloaded to [cyan]{output_dir}/{target_cid}_{dimension}.{fmt}[/cyan]{escape(_match_note(compound))}")
                         downloaded = True
                     elif "Skipped" in dl_status:
                         console.print(f"[blue]ℹ[/blue] {dl_status}")
@@ -161,29 +180,31 @@ def download(
                             console.print(f"[red]✖[/red] Failed to generate structure: {gen_status}")
                             raise typer.Exit(code=1)
                     else:
-                        console.print("[red]✖[/red] Structure not found in PubChem/database and could not be generated locally.")
+                        console.print(f"[red]✖[/red] '{escape(query_str)}': {escape(failure)}")
                         raise typer.Exit(code=1)
 
         else:
             # Default: PubChem download
             with console.status(f"[bold green]Downloading {dimension.upper()} {fmt.upper()} for '{query_str}'...[/bold green]"):
                 target_cid = int(query_str) if query_str.isdigit() else None
+                compound = None
                 if not target_cid:
-                    compound = lookup(query_str, use_cache=True)
+                    result = lookup_detailed(query_str, use_cache=True)
+                    compound = result.compound
                     if compound and compound.cid:
                         target_cid = compound.cid
 
                 if target_cid:
                     status = download_structure(target_cid, fmt, dimension, out_dir_str, force)
                     if status == "Downloaded":
-                        console.print(f"[green]✔[/green] Successfully downloaded to [cyan]{output_dir}/{target_cid}_{dimension}.{fmt}[/cyan]")
+                        console.print(f"[green]✔[/green] Successfully downloaded to [cyan]{output_dir}/{target_cid}_{dimension}.{fmt}[/cyan]{escape(_match_note(compound))}")
                     elif "Skipped" in status:
                         console.print(f"[blue]ℹ[/blue] {status}")
                     else:
                         console.print(f"[red]✖[/red] Failed to download: {status}")
                         raise typer.Exit(code=1)
                 else:
-                    console.print(f"[red]✖[/red] Could not resolve PubChem CID for '{query_str}'. Use --gen all or --gen missing to generate from SMILES.")
+                    console.print(f"[red]✖[/red] '{escape(query_str)}': {escape(_failure_text(result))}")
                     raise typer.Exit(code=1)
 
     # -------------------------------------------------------------------------
@@ -246,8 +267,12 @@ def download(
                 elif gen == "missing":
                     target_cid = int(q_str) if q_str.isdigit() else None
                     compound = None
+                    failure = "Not available in PubChem, and it cannot be generated locally without a SMILES"
                     if not target_cid:
-                        compound = lookup(q_str, use_cache=True)
+                        result = lookup_detailed(q_str, use_cache=True)
+                        compound = result.compound
+                        if compound is None:
+                            failure = result.failure
                         if compound and compound.cid:
                             target_cid = compound.cid
 
@@ -256,11 +281,11 @@ def download(
                         dl_status = download_structure(target_cid, fmt, dimension, out_dir_str, force)
                         if dl_status == "Downloaded":
                             downloaded_count += 1
-                            log_entries.append(f"[DOWNLOADED] Query: '{q_str}' -> CID {target_cid} -> Saved from PubChem")
+                            log_entries.append(f"[DOWNLOADED] Query: '{q_str}' -> CID {target_cid} -> Saved from PubChem{_match_note(compound)}")
                             handled = True
                         elif "Skipped" in dl_status:
                             skipped_count += 1
-                            log_entries.append(f"[SKIPPED]    Query: '{q_str}' -> CID {target_cid} -> Reason: {dl_status}")
+                            log_entries.append(f"[SKIPPED]    Query: '{q_str}' -> CID {target_cid} -> Reason: {dl_status}{_match_note(compound)}")
                             handled = True
 
                     if not handled:
@@ -282,7 +307,7 @@ def download(
                             gen_status = generate_structure(smi, out_path, format=fmt, dimension=dimension, force=force, title=title)
                             if gen_status == "Generated":
                                 generated_count += 1
-                                log_entries.append(f"[GENERATED]  Query: '{q_str}' -> (PubChem unavailable) Generated locally to {out_path.name}")
+                                log_entries.append(f"[GENERATED]  Query: '{q_str}' -> (PubChem unavailable) Generated locally to {out_path.name}{_match_note(compound)}")
                             elif "Skipped" in gen_status:
                                 skipped_count += 1
                                 log_entries.append(f"[SKIPPED]    Query: '{q_str}' -> Reason: {gen_status}")
@@ -291,13 +316,15 @@ def download(
                                 log_entries.append(f"[FAILED]     Query: '{q_str}' -> Reason: {gen_status}")
                         else:
                             failed_count += 1
-                            log_entries.append(f"[FAILED]     Query: '{q_str}' -> Reason: Not available in PubChem and cannot generate")
+                            log_entries.append(f"[FAILED]     Query: '{q_str}' -> Reason: {failure}")
 
                 else:
                     # Default: PubChem download only
                     target_cid = int(q_str) if q_str.isdigit() else None
+                    compound = None
                     if not target_cid:
-                        compound = lookup(q_str, use_cache=True)
+                        result = lookup_detailed(q_str, use_cache=True)
+                        compound = result.compound
                         if compound and compound.cid:
                             target_cid = compound.cid
 
@@ -305,16 +332,16 @@ def download(
                         status = download_structure(target_cid, fmt, dimension, out_dir_str, force)
                         if status == "Downloaded":
                             downloaded_count += 1
-                            log_entries.append(f"[DOWNLOADED] Query: '{q_str}' -> CID {target_cid} -> Downloaded")
+                            log_entries.append(f"[DOWNLOADED] Query: '{q_str}' -> CID {target_cid} -> Downloaded{_match_note(compound)}")
                         elif "Skipped" in status:
                             skipped_count += 1
-                            log_entries.append(f"[SKIPPED]    Query: '{q_str}' -> Reason: {status}")
+                            log_entries.append(f"[SKIPPED]    Query: '{q_str}' -> Reason: {status}{_match_note(compound)}")
                         else:
                             failed_count += 1
                             log_entries.append(f"[FAILED]     Query: '{q_str}' -> Reason: {status}")
                     else:
                         failed_count += 1
-                        log_entries.append(f"[FAILED]     Query: '{q_str}' -> Reason: Could not resolve PubChem CID")
+                        log_entries.append(f"[FAILED]     Query: '{q_str}' -> Reason: {_failure_text(result)}")
 
                 progress.advance(task)
 

@@ -41,6 +41,8 @@ These affect `resolve`, `lookup`, `batch`, `download` (without `--gen all`) and 
 | `pubchem_base_url` | `CHEMLITMUS_PUBCHEM_BASE_URL` | `https://pubchem.ncbi.nlm.nih.gov/rest/pug` | PUG REST endpoint |
 | `pubchem_timeout` | `CHEMLITMUS_PUBCHEM_TIMEOUT` | `10` | seconds per HTTP request |
 | `pubchem_retries` | `CHEMLITMUS_PUBCHEM_RETRIES` | `3` | retry attempts on failure |
+| `enable_opsin` | `CHEMLITMUS_ENABLE_OPSIN` | `true` | send names PubChem does not know to the OPSIN web service |
+| `opsin_base_url` | `CHEMLITMUS_OPSIN_BASE_URL` | `https://www.ebi.ac.uk/opsin/ws` | OPSIN endpoint |
 | `rate_limit_delay` | `CHEMLITMUS_RATE_LIMIT_DELAY` | `0.5` | minimum seconds between requests (PubChem asks for ≤5/s) |
 | `max_workers` | `CHEMLITMUS_MAX_WORKERS` | CPU count | threads for batch downloads |
 | `batch_size` | `CHEMLITMUS_BATCH_SIZE` | `50` | records per batch |
