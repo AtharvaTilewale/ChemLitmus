@@ -2,7 +2,7 @@
 
 Every provider turns a query (name, SMILES, InChIKey, or a source-specific identifier) into a
 :class:`CompoundRecord` — the same shape regardless of where it came from — so results from
-PubChem, ChEMBL, ChEBI and KEGG can be compared, merged and tabulated together.
+all of them can be compared, merged and tabulated together.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ QUERY_TYPES: List[str] = ["auto", "name", "smiles", "inchikey", "id"]
 class CompoundRecord(BaseModel):
     """One compound as described by one database."""
 
-    source: str = Field(description="Provider key, e.g. 'pubchem', 'chembl', 'chebi', 'kegg'.")
+    source: str = Field(description="Provider key, e.g. 'pubchem', 'chembl', 'coconut'.")
     source_id: str = Field(description="The provider's identifier for this record.")
     url: Optional[str] = Field(None, description="Landing page for the record.")
     query: str = Field(description="The query string that produced this record.")
@@ -107,8 +107,32 @@ class Provider(ABC):
                 time.sleep(wait)
             Provider._last[self.key] = time.time()
 
+    @classmethod
+    def unavailable_reason(cls) -> Optional[str]:
+        """Why this provider cannot be used as configured (e.g. a missing API key), or None."""
+        return None
+
+    def _headers(self) -> Optional[Dict[str, str]]:
+        """Extra request headers, such as an API key."""
+        return None
+
+    def _http_error(self, status: int) -> str:
+        return f"{self.name}: HTTP {status}"
+
     def _get(self, url: str, params: Optional[Dict[str, Any]] = None, *, json: bool = True) -> Any:
         """GET with rate limiting, deadline-aware retries on transient errors, and 404 -> None."""
+        return self._request("get", url, json=json, params=params)
+
+    def _post(self, url: str, body: Dict[str, Any]) -> Any:
+        """POST a JSON body; same limits, retries and 404 handling as :meth:`_get`."""
+        return self._request("post", url, json=True, body=body)
+
+    def _request(self, method: str, url: str, *, json: bool, params: Optional[Dict[str, Any]] = None,
+                 body: Optional[Dict[str, Any]] = None) -> Any:
+        kwargs: Dict[str, Any] = {"params": params} if method == "get" else {"json": body}
+        headers = self._headers()
+        if headers:
+            kwargs["headers"] = headers
         deadline = getattr(self._local, "deadline", None)
         last_err: Optional[str] = None
         for attempt in range(self.retries + 1):
@@ -116,9 +140,9 @@ class Provider(ABC):
                 raise ProviderError(f"{self.name}: lookup deadline exceeded" + (f" ({last_err})" if last_err else ""))
             timeout = self.timeout if deadline is None else max(1.0, min(self.timeout, deadline - time.time()))
             self._throttle()
-            logger.debug("%s GET %s %s (attempt %d)", self.key, url, params or "", attempt + 1)
+            logger.debug("%s %s %s %s (attempt %d)", self.key, method.upper(), url, params or body or "", attempt + 1)
             try:
-                r = self.session.get(url, params=params, timeout=timeout)
+                r = getattr(self.session, method)(url, timeout=timeout, **kwargs)
             except requests.RequestException as exc:
                 last_err = f"network error: {exc.__class__.__name__}"
                 r = None
@@ -133,7 +157,7 @@ class Provider(ABC):
                     except ValueError as exc:
                         raise ProviderError(f"{self.name}: non-JSON response from {url}") from exc
                 if r.status_code not in (429, 500, 502, 503, 504):
-                    raise ProviderError(f"{self.name}: HTTP {r.status_code}")
+                    raise ProviderError(self._http_error(r.status_code))
                 detail = ""
                 try:
                     fault = r.json().get("Fault", {})
@@ -314,6 +338,31 @@ def _smiles_to_inchikey(s: str) -> Optional[str]:
         return inchi.MolToInchiKey(m) if m is not None else None
     except ImportError:  # pragma: no cover
         return None
+
+
+def same_name(query: str, *names: Optional[str]) -> bool:
+    """Whether any of ``names`` is the query, ignoring case, Greek letters and dash styles."""
+    from chemlitmus.core.names import clean_name
+    q = clean_name(query).casefold()
+    return any(clean_name(n).casefold() == q for n in names if n)
+
+
+def structure_fields(smiles: Optional[str]) -> Dict[str, Any]:
+    """InChI, InChIKey, formula and masses computed from a SMILES, for sources that omit them."""
+    if not smiles:
+        return {}
+    try:
+        from rdkit import Chem
+        from rdkit.Chem import Descriptors, rdMolDescriptors
+    except ImportError:  # pragma: no cover
+        return {}
+    m = Chem.MolFromSmiles(smiles)
+    if m is None:
+        return {}
+    inchi = Chem.MolToInchi(m) or None
+    return {"inchi": inchi, "inchikey": Chem.InchiToInchiKey(inchi) if inchi else None,
+            "formula": rdMolDescriptors.CalcMolFormula(m), "molecular_weight": round(Descriptors.MolWt(m), 3),
+            "monoisotopic_mass": round(Descriptors.ExactMolWt(m), 5), "charge": Chem.GetFormalCharge(m)}
 
 
 def _float(v: Any) -> Optional[float]:

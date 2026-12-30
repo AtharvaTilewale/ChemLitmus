@@ -1,5 +1,6 @@
 """Database lookups commands."""
 
+import concurrent.futures as cf
 from pathlib import Path
 from typing import Optional
 import typer
@@ -10,7 +11,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskPr
 from chemlitmus import (
     lookup_detailed,
 )
-from chemlitmus.core.pubchem import PubChemCompound
+from chemlitmus.core.pubchem import LookupResult, PubChemCompound
 from chemlitmus.utils.parsers import parse_compounds_file
 from chemlitmus.utils.export import export_results
 from chemlitmus.cli._app import app, console
@@ -20,7 +21,7 @@ from chemlitmus.cli._app import app, console
 def resolve_cmd(
     query: str = typer.Argument(None, help="Name, SMILES, InChIKey, or native ID (CID, CHEMBL…, CHEBI:…, C…)."),
     file: Optional[Path] = typer.Option(None, "--file", "-f", help="Batch input (CSV/.smi/.txt)."),
-    sources: str = typer.Option("pubchem,chembl,chebi", "--sources", "-s", help="Comma-separated: pubchem, chembl, chebi, kegg, or all."),
+    sources: str = typer.Option("pubchem,chembl,chebi", "--sources", "-s", help="Comma-separated: pubchem, chembl, chebi, kegg, coconut, lotus, chemspider (needs an API key), or all."),
     query_type: str = typer.Option("auto", "--type", "-t", help="auto, name, smiles, inchikey, or id."),
     no_unichem: bool = typer.Option(False, "--no-unichem", help="Skip UniChem cross-reference lookup."),
     timeout: float = typer.Option(40.0, "--timeout", help="Seconds allowed for the whole fan-out per query."),
@@ -30,7 +31,7 @@ def resolve_cmd(
 ) -> None:
     """Look a compound up in several databases at once and reconcile the answers.
 
-    Queries PubChem, ChEMBL, ChEBI and/or KEGG in parallel, returns one record per source in a
+    Queries the chosen databases in parallel, returns one record per source in a
     common schema, merges them, reports whether the sources agree on the structure (by InChIKey),
     and gathers cross-database identifiers via UniChem. A name one database knows under a
     different label is recovered in the others through the structure.
@@ -144,7 +145,7 @@ def resolve_cmd(
 @app.command(name="concordance")
 def concordance_cmd(
     file: Path = typer.Option(..., "--file", "-f", help="Queries, one per line (or CSV/TSV with a name/id/smiles column)."),
-    sources: str = typer.Option("pubchem,chembl,chebi", "--sources", "-s", help="Comma-separated: pubchem, chembl, chebi, kegg, or all."),
+    sources: str = typer.Option("pubchem,chembl,chebi", "--sources", "-s", help="Comma-separated: pubchem, chembl, chebi, kegg, coconut, lotus, chemspider (needs an API key), or all."),
     query_type: str = typer.Option("auto", "--type", "-t", help="auto, name, smiles, inchikey, or id."),
     timeout: float = typer.Option(40.0, "--timeout", help="Seconds allowed per query."),
     output: Optional[Path] = typer.Option(None, "--output", "-o", help="Per-query table as CSV."),
@@ -254,17 +255,116 @@ def concordance_cmd(
         console.print(f"[green]Saved:[/green] {json_out}")
 
 
+_EXPORT_FORMATS = ("csv", "xlsx", "json", "smi")
+_MAX_ROWS = 50
+
+
+def _lookup_queries(input_file: Path, keep_duplicates: bool, search_type: str = "auto", use_cache: bool = True):
+    """Look up every entry of a file in PubChem; ``[(query, LookupResult), ...]`` in file order."""
+    if not input_file.exists():
+        console.print(f"[red]✖ Input file not found: {escape(str(input_file))}[/red]")
+        raise typer.Exit(code=1)
+    try:
+        queries = parse_compounds_file(input_file)
+    except Exception as e:
+        console.print(f"[red]✖ Failed to parse input file: {escape(str(e))}[/red]")
+        raise typer.Exit(code=1)
+    total = len(queries)
+    if not keep_duplicates:
+        queries = list(dict.fromkeys(queries))
+    console.print(f"[blue]ℹ[/blue] Loaded {total} compounds ({len(queries)} unique).")
+
+    def _one(q: str) -> LookupResult:
+        try:
+            return lookup_detailed(q, search_type=search_type, use_cache=use_cache)
+        except Exception as exc:                            # one bad entry must not lose the others
+            return LookupResult(query=q, status="error", reason=f"{type(exc).__name__}: {exc}")
+
+    results = []
+    # A few threads hide PubChem's response time; the client still keeps to its request rate
+    with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), BarColumn(),
+                  TaskProgressColumn(), console=console) as progress, cf.ThreadPoolExecutor(max_workers=4) as pool:
+        task = progress.add_task("[cyan]Looking up compounds...", total=len(queries))
+        for q, res in zip(queries, pool.map(_one, queries)):
+            results.append((q, res))
+            progress.advance(task)
+    return results
+
+
+def _save_lookups(results, output_file: Path, fmt: str) -> Path:
+    """Write the compounds, plus a report log saying how each query was matched or why it failed."""
+    log = []
+    for q, res in results:
+        c = res.compound
+        if c is None:
+            log.append(f"[FAILED]  Query: '{q}' -> Reason: {res.failure}")
+            continue
+        how = f" (matched as '{c.matched_name}': {c.match_method})" if c.matched_name else ""
+        log.append(f"[SUCCESS] Query: '{q}' -> " + (f"Found CID: {c.cid}" if c.cid else str(res.reason)) + how)
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    report_file = output_file.with_name(f"{output_file.stem}_report.log")
+    report_file.write_text("\n".join(log), encoding="utf-8")
+    # The query as the user wrote it: a cached compound may carry an earlier one
+    rows = [res.compound.model_copy(update={"input_query": q}) if res.compound else PubChemCompound(input_query=q) for q, res in results]
+    export_results(rows, output_file, fmt)
+    return report_file
+
+
+def _lookup_file(input_file: Path, output: Optional[Path], search_type: str, use_cache: bool, keep_duplicates: bool) -> None:
+    fmt = output.suffix.lower().lstrip(".") if output else ""
+    if output and fmt not in _EXPORT_FORMATS:
+        console.print(f"[red]Error:[/red] Unsupported output type {escape(output.suffix or 'without an extension')}. Use {', '.join('.' + f for f in _EXPORT_FORMATS)}.")
+        raise typer.Exit(code=1)
+    results = _lookup_queries(input_file, keep_duplicates, search_type, use_cache)
+
+    table = Table(title=f"Lookup: {escape(input_file.name)}", show_header=True, header_style="bold blue")
+    table.add_column("Query", style="cyan", overflow="fold")
+    table.add_column("CID")
+    table.add_column("Formula")
+    table.add_column("SMILES", overflow="fold")
+    table.add_column("Note", overflow="fold")
+    for q, res in results[:_MAX_ROWS]:
+        c = res.compound
+        if c is None:
+            table.add_row(escape(q), "[red]✖[/red]", "", "", escape(res.failure))
+        else:
+            note = f"{c.matched_name or ''} ({c.match_method})".strip() if c.match_method else ""
+            table.add_row(escape(q), str(c.cid or "—"), c.molecular_formula or "", escape(c.isomeric_smiles or c.canonical_smiles or ""), escape(note))
+    console.print(table)
+    if len(results) > _MAX_ROWS:
+        console.print(f"[dim]... {len(results) - _MAX_ROWS} more; use --output to save all.[/dim]")
+    found = sum(1 for _, res in results if res.compound)
+    console.print(f"Found [green]{found}[/green] of {len(results)}")
+    if output:
+        report = _save_lookups(results, output, fmt)
+        console.print(f"[green]Saved:[/green] {escape(str(output))}\n[green]Report:[/green] {escape(str(report))}")
+    if not found:
+        raise typer.Exit(code=1)
+
+
 @app.command(name="lookup")
 def lookup_cmd(
-    query: str = typer.Argument(..., help="SMILES, PubChem CID, InChIKey, or Compound Name"),
+    query: Optional[str] = typer.Argument(None, help="SMILES, PubChem CID, InChIKey, or Compound Name"),
+    input_file: Optional[Path] = typer.Option(None, "--file", "-f", help="Look up every entry of a file (CSV, TSV, TXT, XLSX, SMI, SDF)"),
+    output: Optional[Path] = typer.Option(None, "--output", "-o", help="With --file: save results as .csv, .xlsx, .json or .smi"),
     search_type: str = typer.Option("auto", "--type", "-t", help="Search type (auto, cid, smiles, name, inchikey)"),
     no_cache: bool = typer.Option(False, "--no-cache", help="Bypass local cache"),
+    keep_duplicates: bool = typer.Option(False, "--keep-duplicates", help="With --file: do not remove duplicate entries"),
 ) -> None:
-    """Look up compound information by SMILES, CID, InChIKey, or Name."""
+    """Look up compound information in PubChem by SMILES, CID, InChIKey, or Name, for one compound or a file."""
+    if (query is None) == (input_file is None):
+        console.print("[red]Error:[/red] Provide either a query or --file.")
+        raise typer.Exit(code=1)
+    if query is not None and output is not None:
+        console.print("[red]Error:[/red] --output needs --file.")
+        raise typer.Exit(code=1)
     _valid_types = {"auto", "smiles", "cid", "name", "inchikey"}
     if search_type.lower() not in _valid_types:
         console.print(f"[red]Error:[/red] Unknown --type {search_type!r}. Valid: {sorted(_valid_types)}")
         raise typer.Exit(code=1)
+    if input_file is not None:
+        _lookup_file(input_file, output, search_type.lower(), not no_cache, keep_duplicates)
+        return
     with console.status(f"[bold green]Searching for '{query}'...[/bold green]"):
         result = lookup_detailed(query, search_type=search_type, use_cache=not no_cache)
     compound = result.compound
@@ -315,67 +415,24 @@ def batch(
         "-o",
         help="Output file path",
     ),
-    format: str = typer.Option("csv", "--format", "-f", help="Output format (csv, xlsx, json)"),
+    format: str = typer.Option("csv", "--format", "-f", help="Output format (csv, xlsx, json, smi)"),
     keep_duplicates: bool = typer.Option(False, "--keep-duplicates", help="Do not remove duplicate entries"),
 ) -> None:
     """Process a batch of SMILES from a file and retrieve metadata."""
-    if not input_file.exists():
-        console.print(f"[red]✖ Input file not found: {input_file}[/red]")
+    fmt = format.lower().strip()
+    if fmt not in _EXPORT_FORMATS:
+        console.print(f"[red]Error:[/red] Unsupported format {escape(format)!r}. Use {', '.join(_EXPORT_FORMATS)}.")
         raise typer.Exit(code=1)
-
-    if not output_file:
-        output_file = input_file.with_name(f"{input_file.stem}_results.{format}")
-
-    report_file = output_file.with_name(f"{output_file.stem}_report.log")
-
+    output_file = output_file or input_file.with_name(f"{input_file.stem}_results.{fmt}")
+    results = _lookup_queries(input_file, keep_duplicates)
     try:
-        queries = parse_compounds_file(input_file)
-        original_count = len(queries)
-
-        if not keep_duplicates:
-            queries = list(dict.fromkeys(queries))
-
-        console.print(f"[blue]ℹ[/blue] Loaded {original_count} compounds ({len(queries)} unique).")
+        report_file = _save_lookups(results, output_file, fmt)
     except Exception as e:
-        console.print(f"[red]✖ Failed to parse input file: {e}[/red]")
+        console.print(f"[red]✖ Failed to export results: {escape(str(e))}[/red]")
         raise typer.Exit(code=1)
-
-    results = []
-    log_entries = []
-    found_count = 0
-
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-        console=console,
-    ) as progress:
-        task = progress.add_task("[cyan]Looking up compounds...", total=len(queries))
-
-        for query in queries:
-            result = lookup_detailed(query, use_cache=True)
-            compound = result.compound
-            if compound:
-                results.append(compound)
-                found_count += 1
-                log_entries.append(f"[SUCCESS] Query: '{query}' -> " + (f"Found CID: {compound.cid}" if compound.cid else result.reason)
-                                   + (f" (matched as '{compound.matched_name}': {compound.match_method})" if compound.matched_name else ""))
-            else:
-                results.append(PubChemCompound(input_query=query))
-                log_entries.append(f"[FAILED]  Query: '{query}' -> Reason: {result.failure}")
-
-            progress.advance(task)
-
-    try:
-        with open(report_file, "w", encoding="utf-8") as f:
-            f.write("\n".join(log_entries))
-
-        export_results(results, output_file, format)
-        console.print("\n[green]✔[/green] Batch processing complete!")
-        console.print(f"  • Found: [green]{found_count}[/green]")
-        console.print(f"  • Missed: [red]{len(queries) - found_count}[/red]")
-        console.print(f"  • Results saved to: [cyan]{output_file}[/cyan]")
-        console.print(f"  • Report log saved to: [cyan]{report_file}[/cyan]")
-    except Exception as e:
-        console.print(f"[red]✖ Failed to export results: {e}[/red]")
+    found = sum(1 for _, res in results if res.compound)
+    console.print("\n[green]✔[/green] Batch processing complete!")
+    console.print(f"  • Found: [green]{found}[/green]")
+    console.print(f"  • Missed: [red]{len(results) - found}[/red]")
+    console.print(f"  • Results saved to: [cyan]{output_file}[/cyan]")
+    console.print(f"  • Report log saved to: [cyan]{report_file}[/cyan]")

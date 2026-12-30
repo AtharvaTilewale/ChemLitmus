@@ -188,3 +188,43 @@ def test_download_and_lookup_single_failures_give_the_reason(web, tmp_path):
     for args in (["download", "zzz", "-o", str(tmp_path)], ["download", "zzz", "--gen", "missing", "-o", str(tmp_path)], ["lookup", "zzz"]):
         r = CliRunner().invoke(app, args)
         assert r.exit_code == 1 and "timed out" in r.output
+
+
+# ---- lookup --file -----------------------------------------------------------------------
+
+@pytest.fixture
+def names_csv(web, tmp_path):
+    web.names = {"aspirin": 1, "Coniferyl alcohol": 2}
+    f = tmp_path / "n.csv"
+    f.write_text("name\nConiferylalcohol\nnothinghere\naspirin\naspirin\n")
+    return f
+
+
+def test_lookup_file_table_and_exports(names_csv, tmp_path):
+    out = tmp_path / "sub" / "r.csv"
+    r = CliRunner().invoke(app, ["lookup", "--file", str(names_csv), "--output", str(out)])
+    assert r.exit_code == 0 and "Found 2 of 3" in r.output, r.output
+    rows = out.read_text(encoding="utf-8").splitlines()
+    assert [x.split(",")[0] for x in rows] == ["input_query", "Coniferylalcohol", "nothinghere", "aspirin"]      # file order
+    log = (tmp_path / "sub" / "r_report.log").read_text(encoding="utf-8")
+    assert "matched as 'Coniferyl alcohol'" in log and "'nothinghere' -> Reason: Name not found" in log
+    smi = tmp_path / "r.smi"
+    assert CliRunner().invoke(app, ["lookup", "-f", str(names_csv), "-o", str(smi), "--keep-duplicates"]).exit_code == 0
+    assert smi.read_text(encoding="utf-8") == "CCO\tConiferylalcohol\nCCO\taspirin\nCCO\taspirin\n"
+
+
+def test_lookup_file_respects_type(names_csv, web):
+    r = CliRunner().invoke(app, ["lookup", "-f", str(names_csv), "--type", "cid", "--no-cache"])
+    assert r.exit_code == 1 and "Found 0 of 3" in r.output and not any("/name/" in u for u in web.calls)
+
+
+@pytest.mark.parametrize("args", [[], ["aspirin", "-f", "x.csv"], ["aspirin", "-o", "x.csv"], ["-f", "missing.csv"], ["-f", "FILE", "-o", "x.pdf"]])
+def test_lookup_file_bad_usage_makes_no_request(names_csv, web, args):
+    assert CliRunner().invoke(app, ["lookup", *(str(names_csv) if a == "FILE" else a for a in args)]).exit_code == 1
+    assert web.calls == []
+
+
+def test_batch_still_writes_results_and_log(names_csv, tmp_path):
+    r = CliRunner().invoke(app, ["batch", str(names_csv)])
+    assert r.exit_code == 0 and (tmp_path / "n_results.csv").exists() and (tmp_path / "n_results_report.log").exists()
+    assert CliRunner().invoke(app, ["batch", str(names_csv), "--format", "pdf"]).exit_code == 1

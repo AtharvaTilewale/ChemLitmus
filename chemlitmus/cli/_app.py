@@ -13,7 +13,7 @@ from chemlitmus import (
 
 app = typer.Typer(
     name="chemlitmus",
-    help="ChemLitmus: SMILES validation and diagnosis, standardization, molecular identity, SMARTS auditing, and multi-database lookup (PubChem, ChEMBL, ChEBI, KEGG).",
+    help="ChemLitmus: SMILES validation and diagnosis, standardization, molecular identity, SMARTS auditing, and multi-database lookup (PubChem, ChEMBL, ChEBI, KEGG, COCONUT, LOTUS, ChemSpider).",
     add_completion=False,
 )
 

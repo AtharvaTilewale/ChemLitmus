@@ -48,6 +48,18 @@ Names PubChem does not know are sent to the [OPSIN web service](https://www.ebi.
 
 `resolve` with `kegg` (opt-in; not in the default source list) queries the [KEGG REST API](https://www.kegg.jp/kegg/rest/keggapi.html). KEGG permits API access for **academic, non-commercial use only**; commercial users need a licence from Pathway Solutions. ChemLitmus does not bundle or cache KEGG data. Cite Kanehisa et al., *Nucleic Acids Res.* 2023.
 
+### COCONUT
+
+`resolve` with `coconut` (opt-in) queries the public search API of [COCONUT](https://coconut.naturalproducts.net). Cite Chandrasekhar et al., *Nucleic Acids Res.* 2025.
+
+### LOTUS
+
+`resolve` with `lotus` (opt-in) queries [LOTUS](https://lotus.naturalproducts.net). Cite Rutz et al., *eLife* 2022.
+
+### ChemSpider
+
+`resolve` with `chemspider` (opt-in) queries the RSC Compounds API with **your own API key**, under the terms and quota you accepted when requesting it. Check those terms before storing or redistributing results. Cite Pence and Williams, *J. Chem. Educ.* 2010.
+
 ### UniChem
 
 Cross-references come from [UniChem](https://www.ebi.ac.uk/unichem/) (EMBL-EBI), which redistributes identifier mappings from its source databases under their respective terms; the mapping service itself is freely available. Cite Chambers et al., *J. Cheminform.* 2013.

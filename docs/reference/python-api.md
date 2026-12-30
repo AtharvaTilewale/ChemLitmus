@@ -261,7 +261,7 @@ Resolve every query (UniChem off) and tabulate agreement. `ConcordanceReport`: `
 
 ### `get_provider(name) -> Provider`
 
-Cached provider instance. `Provider.lookup(query, query_type='auto', deadline=None) -> CompoundRecord | None`; `by_id`, `by_name`, `by_smiles`, `by_inchikey`; `looks_like_id(query)`. Raises `ProviderError` on HTTP failure. Implementations: `PubChemProvider`, `ChEMBLProvider`, `ChEBIProvider`, `KEGGProvider` in `chemlitmus.providers`.
+Cached provider instance. `Provider.lookup(query, query_type='auto', deadline=None) -> CompoundRecord | None`; `by_id`, `by_name`, `by_smiles`, `by_inchikey`; `looks_like_id(query)`. Raises `ProviderError` on HTTP failure. Implementations: `PubChemProvider`, `ChEMBLProvider`, `ChEBIProvider`, `KEGGProvider`, `CoconutProvider`, `LotusProvider`, `ChemSpiderProvider` in `chemlitmus.providers`.
 
 ### `unichem_xrefs(inchikey, timeout=15.0) -> dict[str, str]`
 

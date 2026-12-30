@@ -26,7 +26,10 @@ from chemlitmus.logging_config import logger
 from chemlitmus.providers.base import QUERY_TYPES, CompoundRecord, Provider, ProviderError, _looks_like_inchikey
 from chemlitmus.providers.chebi import ChEBIProvider
 from chemlitmus.providers.chembl import ChEMBLProvider
+from chemlitmus.providers.chemspider import ChemSpiderProvider
+from chemlitmus.providers.coconut import CoconutProvider
 from chemlitmus.providers.kegg import KEGGProvider
+from chemlitmus.providers.lotus import LotusProvider
 from chemlitmus.providers.pubchem import PubChemProvider
 from chemlitmus.providers.unichem import unichem_xrefs
 
@@ -35,14 +38,30 @@ PROVIDERS: Dict[str, Type[Provider]] = {
     ChEMBLProvider.key: ChEMBLProvider,
     ChEBIProvider.key: ChEBIProvider,
     KEGGProvider.key: KEGGProvider,
+    CoconutProvider.key: CoconutProvider,
+    LotusProvider.key: LotusProvider,
+    ChemSpiderProvider.key: ChemSpiderProvider,
 }
 """Registered providers, keyed by short name."""
 
 DEFAULT_SOURCES: List[str] = ["pubchem", "chembl", "chebi"]
 """Sources queried when none are specified. KEGG is opt-in: it has no structure search and is
-slower, so it is most useful when you already know you want pathway context."""
+slower, so it is most useful when you already know you want pathway context. COCONUT and LOTUS
+hold natural products only, and ChemSpider needs an API key, so they are opt-in too."""
 
 _instances: Dict[str, Provider] = {}
+
+
+def expand_sources(sources: Optional[Iterable[str]] = None) -> List[str]:
+    """Provider keys for a ``sources`` argument. ``all`` means every provider usable as configured,
+    so one without its API key is left out; asking for it by name reports what is missing."""
+    keys = [s.lower() for s in (sources or DEFAULT_SOURCES)]
+    if "all" in keys:
+        return [k for k, p in PROVIDERS.items() if p.unavailable_reason() is None]
+    for k in keys:
+        if k not in PROVIDERS:
+            raise ValueError(f"Unknown source {k!r}. Available: {sorted(PROVIDERS)}")
+    return keys
 
 
 def get_provider(key: str) -> Provider:
@@ -237,10 +256,7 @@ def resolve(
     """
     if query_type.lower() not in QUERY_TYPES:
         raise ValueError(f"Unknown query type {query_type!r}. Valid: {QUERY_TYPES}")
-    keys = list(PROVIDERS) if (sources and "all" in [s.lower() for s in sources]) else [s.lower() for s in (sources or DEFAULT_SOURCES)]
-    for k in keys:
-        if k not in PROVIDERS:
-            raise ValueError(f"Unknown source {k!r}. Available: {sorted(PROVIDERS)}")
+    keys = expand_sources(sources)
 
     outcomes: List[SourceOutcome] = []
     records: List[CompoundRecord] = []
@@ -360,7 +376,7 @@ __all__ = [
     "PROVIDERS", "DEFAULT_SOURCES", "QUERY_TYPES",
     "CompoundRecord", "Provider", "ProviderError", "SourceOutcome", "ResolveResult", "Correction", "PairDifference",
     "ConcordanceRow", "ConcordanceReport",
-    "get_provider", "resolve", "concordance", "unichem_xrefs",
+    "expand_sources", "get_provider", "resolve", "concordance", "unichem_xrefs",
 ]
 
 from chemlitmus.providers.concordance import ConcordanceReport, ConcordanceRow, concordance  # noqa: E402
